@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.7] — 2026-11-28
+
+### Changed
+
+- **Identity 4.7.7 and its images run on redb 4.7.7, which makes fewer round trips per Pro list call and runs several
+  groupings faster.** Identity's own code is unchanged. A database needs no conversion step. Packages: `redb.Identity.Core`.
+
 ## [4.7.6] — 2026-11-27
 
 ### Changed
