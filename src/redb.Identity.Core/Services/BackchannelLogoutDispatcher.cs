@@ -25,14 +25,18 @@ public sealed class BackchannelLogoutDispatcher
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly LogoutTokenBuilder _tokenBuilder;
     private readonly ILogger<BackchannelLogoutDispatcher>? _logger;
+    private readonly redb.Identity.Core.Configuration.BackchannelLogoutOptions _options;
 
     public BackchannelLogoutDispatcher(
         IHttpClientFactory httpClientFactory,
         LogoutTokenBuilder tokenBuilder,
+        Microsoft.Extensions.Options.IOptions<redb.Identity.Core.Configuration.RedbIdentityOptions> options,
         ILogger<BackchannelLogoutDispatcher>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(tokenBuilder);
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options.Value.BackchannelLogout;
         _httpClientFactory = httpClientFactory;
         _tokenBuilder = tokenBuilder;
         _logger = logger;
@@ -109,6 +113,18 @@ public sealed class BackchannelLogoutDispatcher
             if (token is null)
                 continue;
 
+            // The address is checked before every POST, not only when it was registered: it may resolve
+            // differently now, and records from earlier versions were never checked. A refusal skips this
+            // relying party only; the logout itself goes on.
+            var rejection = await OutboundUrlGuard.ValidateAsync(
+                props.BackchannelLogoutUri, _options.RequireHttps, _options.AllowPrivateNetworkTargets, ct).ConfigureAwait(false);
+            if (rejection != OutboundUrlGuard.Rejection.None)
+            {
+                _logger?.LogWarning("Backchannel logout to {ClientId} refused: {Reason}.",
+                    props.ClientId, OutboundUrlGuard.Describe(rejection));
+                continue;
+            }
+
             try
             {
                 using var content = new FormUrlEncodedContent(new[]
@@ -133,8 +149,8 @@ public sealed class BackchannelLogoutDispatcher
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 // Best-effort delivery: never let an RP outage break the logout flow.
-                _logger?.LogWarning(ex, "Backchannel logout to {ClientId} ({Uri}) failed.",
-                    props.ClientId, props.BackchannelLogoutUri);
+                _logger?.LogWarning("Backchannel logout to {ClientId} failed: {Failure}.",
+                    props.ClientId, ex.GetType().Name);
             }
         }
 

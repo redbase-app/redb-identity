@@ -99,6 +99,8 @@ public class AppManagementPipelineTests
     public async Task DeleteApp_ThroughPipeline_ReturnsSuccess()
     {
         _fixture.Redb.DeleteAsync(55).Returns(true);
+        // The delete revokes the client's tokens first; this client has none.
+        MockRedbQuery.Setup(_fixture.Redb, new List<RedbObject<TokenProps>>());
 
         var exchange = await _fixture.RequestWithHeaders(
             IdentityEndpoints.ManageApps,

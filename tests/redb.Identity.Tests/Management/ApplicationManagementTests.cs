@@ -18,12 +18,18 @@ public class ApplicationManagementTests
     private readonly IRedbService _redb = Substitute.For<IRedbService>();
     private readonly IOpenIddictApplicationManager _appManager = Substitute.For<IOpenIddictApplicationManager>();
     private readonly ApplicationManagementProcessor _processor;
+    private readonly ApplicationManagementProcessor _strictBackchannel;
 
     public ApplicationManagementTests()
     {
         var context = MockRouteContext.CreateWithServices(_redb,
             (typeof(IOpenIddictApplicationManager), _appManager));
         _processor = new ApplicationManagementProcessor(context);
+        // The back-channel logout check turned on, as an operator sets it on 4.7.x.
+        var strict = new redb.Identity.Core.Configuration.RedbIdentityOptions();
+        strict.BackchannelLogout.RequireHttps = true;
+        strict.BackchannelLogout.AllowPrivateNetworkTargets = false;
+        _strictBackchannel = new ApplicationManagementProcessor(context, options: strict);
     }
 
     private static TestExchange CreateExchange(string operation, object? body = null)
@@ -74,6 +80,29 @@ public class ApplicationManagementTests
             Arg.Is<OpenIddictApplicationDescriptor>(d =>
                 d.ClientId == "my-app" && d.ClientSecret == "secret"),
             Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("https://127.0.0.1/bc-logout")]        // loopback
+    [InlineData("https://169.254.169.254/bc-logout")]  // link-local
+    [InlineData("http://203.0.113.10/bc-logout")]      // plain http while https is required
+    public async Task Create_And_Update_Refuse_A_BackchannelLogoutUri_The_Guard_Refuses(string uri)
+    {
+        var create = CreateExchange("create", new CreateApplicationRequest
+        {
+            ClientId = "bcl-app", ClientSecret = "secret", ClientType = "confidential", BackchannelLogoutUri = uri,
+        });
+        await _strictBackchannel.Process(create);
+        System.Text.Json.JsonSerializer.Serialize(create.Out!.Body).Should().Contain("validation_error");
+        await _appManager.DidNotReceive().CreateAsync(Arg.Any<OpenIddictApplicationDescriptor>(), Arg.Any<CancellationToken>());
+
+        var app = MockRedbQuery.CreateObject<ApplicationProps>(9, "Bcl app",
+            new ApplicationProps { ClientId = "bcl-app-2", ClientType = "confidential" });
+        _redb.LoadAsync<ApplicationProps>(9).Returns(app);
+        var update = CreateExchange("update", new UpdateApplicationRequest { Id = "9", BackchannelLogoutUri = uri });
+        await _strictBackchannel.Process(update);
+        System.Text.Json.JsonSerializer.Serialize(update.Out!.Body).Should().Contain("validation_error");
+        app.Props.BackchannelLogoutUri.Should().BeNull();
     }
 
     [Fact]

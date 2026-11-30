@@ -679,7 +679,7 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 | **OIDC Core 1.0** | Authorization Code + PKCE, ID Token (RS256), Userinfo, claim mappers, `prompt=login\|consent\|none`, `max_age`, `acr_values`. |
 | **OIDC Discovery 1.0** | `/.well-known/openid-configuration` — verified by `DiscoveryD1ConformanceTests` against §3 + RFC 8414 §2. |
 | **OIDC RP-Initiated Logout 1.0** | `/connect/logout` with `post_logout_redirect_uri` allow-list. |
-| **OIDC Backchannel Logout 1.0 / RFC 8417** | SET event sink (`BackchannelLogoutEndpoint`), push to RPs **plus** pull-based revoked-SID list (`/revoked-sids/add` + `/revoked-sids/since?cursor=`) for multi-replica RPs — survives lost RP nodes and partitions. |
+| **OIDC Backchannel Logout 1.0 / RFC 8417** | SET event sink (`BackchannelLogoutEndpoint`), push to RPs **plus** pull-based revoked-SID list (`/revoked-sids/add` + `/revoked-sids/since?cursor=`) for multi-replica RPs — survives lost RP nodes and partitions. The push address can be held to the outbound URL rules at registration and before every POST: set `Identity:BackchannelLogout:RequireHttps=true` and `:AllowPrivateNetworkTargets=false` (on 4.7.x both are open by default; a later release turns the check on by default). |
 | **OIDC Form Post Response Mode** | `response_mode=form_post`. |
 
 ### OpenID conformance — tested against the official OIDF suite
@@ -761,7 +761,7 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 | Recovery codes | One-shot, pepper-encrypted, marked consumed in the same transaction as session creation. |
 | Brute-force defense | Per-IP rate limits, per-`(IP+user)` failure ceiling with security-channel logger. |
 | Trusted proxies | `X-Forwarded-For` sanitized BEFORE rate-limit / lockout sees it. |
-| **SSRF guard on outbound fetches** | `OutboundUrlGuard` refuses loopback, **RFC 1918** private ranges, link-local (including the `169.254.169.254` cloud metadata address) and **RFC 6598** CGNAT space. It gates the only two URLs a client can make the server fetch: `jwks_uri` (`ClientKeyResolver`) and JAR `request_uri` (`ValidateRequestObjectHandler`). Private targets are reachable only by explicit opt-in (`ClientKeysOptions`), for single-network test hosts. Pinned by `OutboundUrlGuardTests`. |
+| **SSRF guard on outbound fetches** | `OutboundUrlGuard` refuses loopback, **RFC 1918** private ranges, link-local (including the `169.254.169.254` cloud metadata address) and **RFC 6598** CGNAT space. It gates the URLs a client can make the server fetch: `jwks_uri` (`ClientKeyResolver`) and JAR `request_uri` (`ValidateRequestObjectHandler`), and `backchannel_logout_uri` (`BackchannelLogoutDispatcher`) once the operator turns that check on (`Identity:BackchannelLogout`). The connection itself goes only to an address the server's own lookup approved at connect time, and redirects are not followed. With an outbound proxy configured, the check by name before the request is the server's only check and the proxy's policy decides where the request ends. Private targets are reachable only by explicit opt-in (`ClientKeysOptions`), for single-network test hosts. Pinned by `OutboundUrlGuardTests`. |
 | Idempotency | Cache placed AFTER authorization — revoked tokens can't unlock cached responses. Expired records are deleted hourly (`identity-idempotency-cleanup`). |
 | Self-vs-admin | `RequireSelfOrAdminProcessor` on every `/me/*` route. |
 | Constant-time comparisons | All secret comparisons. |
@@ -830,7 +830,7 @@ None are blockers for the core IS profile; PRs welcome:
 
 ### The 33 typed redb schemes that compose redb.Identity
 
-All defined via `[RedbScheme("identity.*")]` in [src/redb.Identity.Core/Models/](src/redb.Identity.Core/Models/) (+ DataProtection). Enumerate them with:
+All defined via `[RedbScheme("identity.*")]` in [src/redb.Identity.Core/Models/](src/redb.Identity.Core/Models/) (+ DataProtection). The `identity.*` value is the scheme's alias; the database stores the scheme under the class's full name (`_schemes._name`, for example `redb.Identity.Core.Models.UserProps`), so SQL against `_schemes` uses that name. Enumerate them with:
 
 ```sh
 grep -rhoE '\[RedbScheme\("[^"]+"' --include=*.cs src | sed 's/.*("//; s/"$//' | sort

@@ -295,6 +295,9 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // the bootstrap tests own the lifecycle of the canonical client end-to-end
         // — the only fixture in the suite that actually exercises that lifecycle.
         identityOptions.SeedWebClient.Enabled = false;
+        // The back-channel logout tests receive on a loopback listener over http.
+        identityOptions.BackchannelLogout.AllowPrivateNetworkTargets = true;
+        identityOptions.BackchannelLogout.RequireHttps = false;
         services.AddSingleton(Options.Create(identityOptions));
 
         // H6/H7/H9: enable audit + PROPS persistence so e2e protocol tests can assert audit emission.
@@ -396,17 +399,16 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // Bearer auth processors live in Core's RouteBuilder so they get exposed as
         // `direct-vm://identity-auth-{management,scim}` consumers; the HTTP facade
         // calls them inline via .To(...).
-        var validationFactory = _sp.GetRequiredService<IOpenIddictValidationFactory>();
-        var validationDispatcher = _sp.GetRequiredService<IOpenIddictValidationDispatcher>();
+        var validationScopes = _sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>();
         var managementAuth = new ManagementBearerAuthProcessor(
-            validationFactory, validationDispatcher,
+            validationScopes,
             // The same set InitRoute builds for a deployment: the master scope, self-service and every granular
             // admin scope; the scope table decides per path what a granular token reaches.
             new[] { identityOptions.ManagementScope, identityOptions.AccountScope }.Concat(IdentityScopes.GranularAdmin).ToArray(),
             anonymousPathPrefixes: new[] { "/api/v1/identity/password/", "/api/v1/identity/account/" });
 
         IProcessor? scimAuth = identityOptions.Features.EnableScim
-            ? new ManagementBearerAuthProcessor(validationFactory, validationDispatcher, identityOptions.ScimScope)
+            ? new ManagementBearerAuthProcessor(validationScopes, identityOptions.ScimScope)
             : null;
 
         // A deployment names its redb instance (context.json RedbInstanceName), and only then do the mutating

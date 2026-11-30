@@ -525,7 +525,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         WithIdempotentTx(
             From(IdentityEndpoints.ManageApps).RouteId(IdentityEndpoints.RouteIds.ManageApps),
             "manage-apps",
-            new ApplicationManagementProcessor(Context!, _redbName),
+            new ApplicationManagementProcessor(Context!, _redbName, _options),
             wrapInRedbTx: false)
             .WireTap(IdentityEndpoints.Events);
 

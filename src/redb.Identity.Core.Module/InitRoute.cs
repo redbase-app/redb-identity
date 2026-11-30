@@ -214,8 +214,7 @@ public static class InitRoute
         // exposes them as `direct-vm://identity-auth-{management,scim}` consumers.
         // The HTTP facade module then calls them inline via `.To(...)` — no static
         // cross-module state, no per-context registry handoff. The processors depend
-        // on scoped OpenIddict validation services, so we keep a long-lived scope
-        // tied to the route context lifetime (BridgeScopeDisposeListener).
+        // on scoped OpenIddict validation services and resolve them in a scope per request.
         var bridgeLogger = (identitySp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()
                             ?? hostSp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>())
                           ?.CreateLogger("redb.Identity.Core.InitRoute");
@@ -223,15 +222,13 @@ public static class InitRoute
         IProcessor? scimAuth = null;
         try
         {
-            var bridgeScope = identitySp.CreateScope();
-            context.AddLifecycleListener(new BridgeScopeDisposeListener(bridgeScope));
-
-            var validationFactory = bridgeScope.ServiceProvider.GetRequiredService<IOpenIddictValidationFactory>();
-            var validationDispatcher = bridgeScope.ServiceProvider.GetRequiredService<IOpenIddictValidationDispatcher>();
+            // Each validated request gets a scope of its own (ManagementBearerAuthProcessor), so the scoped
+            // OpenIddict stores read the token as it is stored now.
+            var validationScopes = identitySp.GetRequiredService<IServiceScopeFactory>();
             var opts = options.Value;
 
             managementAuth = new redb.Identity.Core.Routes.Processors.ManagementBearerAuthProcessor(
-                validationFactory, validationDispatcher,
+                validationScopes,
                 // N7-1 — accept all granular admin scopes here. The per-path
                 // GranularScopeGuardProcessor (HTTP facade) then enforces which
                 // route a given granular scope may reach. Manage remains the
@@ -258,7 +255,7 @@ public static class InitRoute
             if (opts.Features.EnableScim)
             {
                 scimAuth = new redb.Identity.Core.Routes.Processors.ManagementBearerAuthProcessor(
-                    validationFactory, validationDispatcher, opts.ScimScope);
+                    validationScopes, opts.ScimScope);
                 bridgeLogger?.LogInformation(
                     "[Identity.Core.InitRoute] Built ScimAuth processor (scope={Scope})", opts.ScimScope);
             }
@@ -294,17 +291,3 @@ public static class InitRoute
     }
 }
 
-/// <summary>
-/// Disposes the long-lived scope used to keep <see cref="IOpenIddictValidationFactory"/>
-/// (a scoped service) alive for the lifetime of the bridged <c>ManagementBearerAuthProcessor</c>.
-/// </summary>
-internal sealed class BridgeScopeDisposeListener : IRouteLifecycleListener
-{
-    private readonly IServiceScope _scope;
-    public BridgeScopeDisposeListener(IServiceScope scope) => _scope = scope;
-    public Task OnContextStopped(IRouteContext context, CancellationToken ct)
-    {
-        try { _scope.Dispose(); } catch { /* best effort */ }
-        return Task.CompletedTask;
-    }
-}

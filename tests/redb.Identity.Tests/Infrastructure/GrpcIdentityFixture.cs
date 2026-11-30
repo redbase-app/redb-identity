@@ -153,8 +153,7 @@ public class GrpcIdentityFixture : IAsyncLifetime
         // address that is not there fails open — the one direction an authentication gate must never fail.
         redb.Route.Abstractions.IProcessor? managementAuth = RegisterManagementAuth
             ? new ManagementBearerAuthProcessor(
-                _sp.GetRequiredService<IOpenIddictValidationFactory>(),
-                _sp.GetRequiredService<IOpenIddictValidationDispatcher>(),
+                _sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
                 new[] { identityOptions.ManagementScope, identityOptions.AccountScope, NarrowScope })
             : null;
 

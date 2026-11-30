@@ -436,6 +436,28 @@ internal static partial class IdentityProcessorHelpers
         return null;
     }
 
+    /// <summary>
+    /// Checks a <c>backchannel_logout_uri</c> by the outbound guard under <see cref="Configuration.BackchannelLogoutOptions"/>
+    /// (https and private targets), the same check the dispatcher makes before every POST. Returns the error text,
+    /// or null when the address is accepted.
+    /// </summary>
+    public static async Task<string?> ValidateBackchannelLogoutUriAsync(
+        string uri, Configuration.BackchannelLogoutOptions options, CancellationToken ct)
+    {
+        if (uri.Length > MaxRequestUriLength)
+            return $"The back-channel logout URI must have at most {MaxRequestUriLength} characters";
+        if (uri.Contains('#'))
+            return "Fragment component is not allowed in the back-channel logout URI";
+        var rejection = await Services.OutboundUrlGuard.ValidateAsync(
+            uri, options.RequireHttps, options.AllowPrivateNetworkTargets, ct).ConfigureAwait(false);
+        return rejection == Services.OutboundUrlGuard.Rejection.None
+            ? null
+            : $"The back-channel logout URI is not accepted: {Services.OutboundUrlGuard.Describe(rejection)}";
+    }
+
+    /// <summary>At most this many characters in a back-channel logout URI.</summary>
+    public const int MaxRequestUriLength = 2048;
+
     public static long ExtractRequiredLong(IExchange exchange, string key)
     {
         if (exchange.In.Body is Dictionary<string, object?> dict)

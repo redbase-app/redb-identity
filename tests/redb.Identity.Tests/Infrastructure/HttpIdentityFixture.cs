@@ -231,15 +231,14 @@ public sealed class HttpIdentityFixture : IAsyncLifetime
         // Bearer auth processors live in Core's RouteBuilder so they get exposed as
         // `direct-vm://identity-auth-{management,scim}` consumers; the HTTP facade
         // calls them inline via .To(...).
-        var validationFactory = _sp.GetRequiredService<IOpenIddictValidationFactory>();
-        var validationDispatcher = _sp.GetRequiredService<IOpenIddictValidationDispatcher>();
+        var validationScopes = _sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>();
         var managementAuth = new ManagementBearerAuthProcessor(
-            validationFactory, validationDispatcher,
+            validationScopes,
             new[] { identityOptions.ManagementScope, identityOptions.AccountScope },
             anonymousPathPrefixes: new[] { "/api/v1/identity/password/", "/api/v1/identity/account/" });
 
         IProcessor? scimAuth = identityOptions.Features.EnableScim
-            ? new ManagementBearerAuthProcessor(validationFactory, validationDispatcher, identityOptions.ScimScope)
+            ? new ManagementBearerAuthProcessor(validationScopes, identityOptions.ScimScope)
             : null;
 
         // Register all 13 identity core routes

@@ -25,11 +25,11 @@ work on PostgreSQL, SQL Server and SQLite (in `sqlcmd`, run `SET QUOTED_IDENTIFI
 ```sql
 DELETE FROM _values WHERE _id_object IN (
   SELECT o._id FROM _objects o JOIN _schemes s ON s._id = o._id_scheme
-  WHERE s._name = 'identity.idempotency_record'
+  WHERE s._name = 'redb.Identity.Core.Models.IdempotencyRecordProps'
     AND (o._name LIKE 'idem:manage-webhooks:%' OR o._name LIKE 'idem:manage-apps:%'
          OR o._name LIKE 'idem:mfa-manage:%' OR o._name LIKE 'idem:dynamic-register:%'));
 DELETE FROM _objects
-WHERE _id_scheme = (SELECT _id FROM _schemes WHERE _name = 'identity.idempotency_record')
+WHERE _id_scheme = (SELECT _id FROM _schemes WHERE _name = 'redb.Identity.Core.Models.IdempotencyRecordProps')
   AND (_name LIKE 'idem:manage-webhooks:%' OR _name LIKE 'idem:manage-apps:%'
        OR _name LIKE 'idem:mfa-manage:%' OR _name LIKE 'idem:dynamic-register:%');
 ```
@@ -199,8 +199,9 @@ a node protected before 4.4 stays readable only if that node starts 4.4 with its
 **If a container was already recreated without the old ring.** The keys are gone and the data protected with them
 cannot be decrypted. Recover as follows:
 
-1. Stop the server. Delete the objects of the redb scheme `identity.signing_key`. On the next start Identity creates
-   new signing and encryption keys. Every issued token becomes invalid: users sign in again, clients request new
+1. Stop the server. Delete the objects of the redb scheme `redb.Identity.Core.Models.SigningKeyProps` (alias
+   `identity.signing_key`). On the next start Identity creates new signing and encryption keys. Every issued token
+   becomes invalid: users sign in again, clients request new
    tokens. (With the server running, `POST /api/v1/identity/signing-keys/rotate` replaces keys, but a server that
    cannot decrypt any key does not start.)
 2. Users with TOTP cannot pass the TOTP check: an administrator removes it with

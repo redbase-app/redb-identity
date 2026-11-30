@@ -99,30 +99,18 @@ internal sealed class ValidateRequestObjectHandler
 
         var options = _identityOptions.Jar;
 
-        // request_uri (by reference): fetch the request object over HTTP, then validate it exactly
-        // like an inline one. The fetch is SSRF-guarded — the URL came from the client.
-        if (string.IsNullOrEmpty(requestObject))
+        if (string.IsNullOrEmpty(requestObject) && !options.EnableRequestUri)
         {
-            if (!options.EnableRequestUri)
-            {
-                context.Reject(
-                    error: Errors.RequestUriNotSupported,
-                    description: "The 'request_uri' parameter is not supported.");
-                return;
-            }
-
-            requestObject = await FetchRequestUriAsync(requestUri!, options, context).ConfigureAwait(false);
-            if (requestObject is null) return;   // FetchRequestUriAsync already rejected the context
-        }
-
-        if (requestObject.Length > options.MaxRequestObjectLength)
-        {
-            Reject(context, "The request object is too large.");
+            context.Reject(
+                error: Errors.RequestUriNotSupported,
+                description: "The 'request_uri' parameter is not supported.");
             return;
         }
 
         // client_id must be a plain parameter: without it there is no way to know whose keys should
         // verify the signature, and trusting the client_id from inside an unverified JWT is circular.
+        // The client is looked up before a request_uri is fetched, so an unknown or missing client
+        // never makes this server open a connection to an address the caller chose.
         var clientId = context.Request.ClientId;
         if (string.IsNullOrEmpty(clientId))
         {
@@ -133,6 +121,20 @@ internal sealed class ValidateRequestObjectHandler
         if (await _applications.FindByClientIdAsync(clientId) is not RedbObject<ApplicationProps> application)
         {
             Reject(context, "The client application is unknown.");
+            return;
+        }
+
+        // request_uri (by reference): fetch the request object over HTTP, then validate it exactly
+        // like an inline one. The fetch is SSRF-guarded — the URL came from the client.
+        if (string.IsNullOrEmpty(requestObject))
+        {
+            requestObject = await FetchRequestUriAsync(requestUri!, options, context).ConfigureAwait(false);
+            if (requestObject is null) return;   // FetchRequestUriAsync already rejected the context
+        }
+
+        if (requestObject.Length > options.MaxRequestObjectLength)
+        {
+            Reject(context, "The request object is too large.");
             return;
         }
 

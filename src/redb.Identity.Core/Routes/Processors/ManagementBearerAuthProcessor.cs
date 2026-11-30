@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation;
 using redb.Identity.Core.OpenIddict.Handlers;
@@ -21,8 +22,10 @@ internal sealed class ManagementBearerAuthProcessor : IProcessor
     /// </summary>
     internal const string TokenPropertyKey = "__mgmt_bearer_token";
 
-    private readonly IOpenIddictValidationFactory _factory;
-    private readonly IOpenIddictValidationDispatcher _dispatcher;
+    // The validation services are resolved in a scope of their own for every request: the token and application
+    // stores are scoped and cache what they read for one request, so a scope that outlived a request would keep
+    // answering from the first read of a token (a revoked token would stay valid).
+    private readonly IServiceScopeFactory _scopes;
     private readonly string[] _acceptableScopes;
     private readonly string[] _anonymousPathPrefixes;
 
@@ -31,11 +34,10 @@ internal sealed class ManagementBearerAuthProcessor : IProcessor
     /// this scope.
     /// </summary>
     public ManagementBearerAuthProcessor(
-        IOpenIddictValidationFactory factory,
-        IOpenIddictValidationDispatcher dispatcher,
+        IServiceScopeFactory scopes,
         string requiredScope,
         IEnumerable<string>? anonymousPathPrefixes = null)
-        : this(factory, dispatcher, new[] { requiredScope ?? throw new ArgumentNullException(nameof(requiredScope)) }, anonymousPathPrefixes)
+        : this(scopes, new[] { requiredScope ?? throw new ArgumentNullException(nameof(requiredScope)) }, anonymousPathPrefixes)
     {
     }
 
@@ -56,13 +58,11 @@ internal sealed class ManagementBearerAuthProcessor : IProcessor
     /// absence of a principal.
     /// </param>
     public ManagementBearerAuthProcessor(
-        IOpenIddictValidationFactory factory,
-        IOpenIddictValidationDispatcher dispatcher,
+        IServiceScopeFactory scopes,
         IEnumerable<string> acceptableScopes,
         IEnumerable<string>? anonymousPathPrefixes = null)
     {
-        _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-        _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
         if (acceptableScopes is null) throw new ArgumentNullException(nameof(acceptableScopes));
         _acceptableScopes = acceptableScopes.Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal).ToArray();
         if (_acceptableScopes.Length == 0)
@@ -133,7 +133,10 @@ internal sealed class ManagementBearerAuthProcessor : IProcessor
         }
 
         // 2. Validate token via OpenIddict Validation (server-local)
-        var transaction = await _factory.CreateTransactionAsync();
+        await using var scope = _scopes.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IOpenIddictValidationFactory>();
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IOpenIddictValidationDispatcher>();
+        var transaction = await factory.CreateTransactionAsync();
         transaction.Properties[TokenPropertyKey] = token;
         transaction.Properties[DpopConfirmationPassThrough.SchemeProperty] = scheme;
         transaction.Properties[DpopConfirmationPassThrough.ProofProperty] = exchange.In.GetHeader<string>("DPoP");
@@ -142,7 +145,7 @@ internal sealed class ManagementBearerAuthProcessor : IProcessor
         transaction.CancellationToken = ct;
 
         var context = new OpenIddictValidationEvents.ProcessAuthenticationContext(transaction);
-        await _dispatcher.DispatchAsync(context);
+        await dispatcher.DispatchAsync(context);
 
         if (context.IsRejected || context.AccessTokenPrincipal is null)
         {

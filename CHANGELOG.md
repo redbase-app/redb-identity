@@ -38,6 +38,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.8] — 2026-11-30
+
+### Changed
+
+- **Identity 4.7.8 and its images run on redb 4.7.8, with its fixes for a save from an older Props class and for
+  filters on a field of a dictionary entry.** A database needs no conversion step. Packages: `redb.Identity.Core`.
+- **The `redb-identity-app` template starts `redb-identity-full:4.7.8`.** A project created from an earlier pack moves by
+  setting `IDENTITY_VERSION=4.7.8` and building the web part with
+  `--build-arg IDENTITY_IMAGE=ghcr.io/redbase-app/redb-identity-full:4.7.8`.
+
+### Fixed
+
+- **Back-channel logout addresses can be held to the outbound URL rules.** Setting
+  `Identity:BackchannelLogout:RequireHttps=true` and `:AllowPrivateNetworkTargets=false` checks a
+  `backchannel_logout_uri` at registration and before every logout notification; on 4.7.x both are open by default,
+  so nothing changes until you set them. Turn the check on, or set an initial access token, when dynamic registration
+  is open; a later release turns the check on by default. Packages: `redb.Identity.Core`.
+- **Requests to client-registered addresses connect only where the address check allowed.** For a `jwks_uri`, a JAR
+  `request_uri` or a back-channel logout URI the server now resolves the host once at connect time and connects only
+  to an address that passes the same rules as the check before the request. A deployment that goes out through an
+  HTTP proxy keeps working; there the check by name is the server's only check and the proxy's policy applies. Packages: `redb.Identity.Core`.
+- **Requests to client-registered addresses do not follow redirects.** A `jwks_uri`, a JAR `request_uri` or a
+  back-channel logout URI that answers with a redirect now fails instead of being followed. A client whose address
+  redirects (for example from `http` to `https`, or to a new host) registers the final address. Packages: `redb.Identity.Core`.
+- **The management API, SCIM and the account endpoints check each access token against its stored entry.** A token
+  revoked at the revocation endpoint, or a token of a client that was deleted, is refused with `401` right away rather
+  than at its expiry. Each such request reads the token entry once from the store. Packages: `redb.Identity.Core`.
+- **Dynamic registration answers only what it stored.** The registration answer echoed `jwks_uri`, and `jwks` for
+  clients other than `private_key_jwt`, although neither was stored. The answer now carries only the stored `jwks`; a
+  client that needs its `jwks_uri` used has it set through the management API. Packages: `redb.Identity.Core`.
+- **The registration read (RFC 7592) names the real auth method.** `GET /connect/register/{client_id}` answered
+  `token_endpoint_auth_method: client_secret_basic` for every confidential client; a client with keys and no secret is
+  now answered `private_key_jwt`, and the read also returns its stored `jwks` and `jwks_uri`. Packages: `redb.Identity.Core`.
+- **A JAR `request_uri` is fetched only for a known client.** The authorization endpoint now checks `client_id` before
+  it fetches a `request_uri`. A request without `client_id`, or with an unknown one, is refused with
+  `invalid_request_object` and the address is never contacted. Requests from registered clients behave as before.
+
 ## [4.7.7] — 2026-11-28
 
 ### Changed

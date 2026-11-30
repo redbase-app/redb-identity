@@ -266,7 +266,7 @@ public sealed class ValidateRequestObjectHandlerTests
     {
         // Default JarOptions: RequestUriAllowPrivateNetworkTargets = false.
         var ctx = Context(requestObject: null, requestUri: "https://169.254.169.254/ro");
-        await Handler().HandleAsync(ctx);   // NoNetwork factory would throw if a fetch were attempted
+        await Handler(application: Client(), keys: PublicKeyOf(_clientRsa)).HandleAsync(ctx);   // NoNetwork factory would throw if a fetch were attempted
         ctx.IsRejected.Should().BeTrue();
         ctx.Error.Should().Be("invalid_request_object");
     }
@@ -287,7 +287,10 @@ public sealed class ValidateRequestObjectHandlerTests
         options.Jar.RequestUriRequireHttps = true;
         var factory = Substitute.For<IHttpClientFactory>();
         factory.CreateClient(Arg.Any<string>()).Returns(_ => throw new InvalidOperationException("no fetch expected"));
-        var handler = new ValidateRequestObjectHandler(Substitute.For<IOpenIddictApplicationManager>(),
+        // A known client, so the refusal comes from the address rules and not from the client check.
+        var apps = Substitute.For<IOpenIddictApplicationManager>();
+        apps.FindByClientIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<object?>(Client()));
+        var handler = new ValidateRequestObjectHandler(apps,
             Substitute.For<IClientKeyResolver>(), factory, Options.Create(options), NullLogger<ValidateRequestObjectHandler>.Instance);
 
         var ctx = Context(requestObject: null, requestUri: requestUri);
@@ -295,6 +298,45 @@ public sealed class ValidateRequestObjectHandlerTests
 
         ctx.IsRejected.Should().BeTrue();
         ctx.Error.Should().Be("invalid_request_object");
+    }
+
+    /// <summary>
+    /// The client is checked before a request_uri is fetched: an unknown client, or a request without
+    /// client_id, never makes the server open a connection to the address the caller gave.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Request_uri_is_not_fetched_before_the_client_is_known(bool clientIdPresent)
+    {
+        var fetches = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref fetches);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new System.Net.Http.StringContent(SignRequestObject(_clientRsa)) };
+        });
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient(Arg.Any<string>()).Returns(_ => new System.Net.Http.HttpClient(handler));
+
+        var apps = Substitute.For<IOpenIddictApplicationManager>();
+        apps.FindByClientIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<object?>((object?)null));
+        var options = new RedbIdentityOptions { Issuer = new Uri(Issuer) };
+        options.Features.EnableJar = true;
+        options.Jar.RequestUriAllowPrivateNetworkTargets = true;
+        options.Jar.RequestUriRequireHttps = false;
+
+        var h = new ValidateRequestObjectHandler(apps, Substitute.For<IClientKeyResolver>(), factory,
+            Options.Create(options), NullLogger<ValidateRequestObjectHandler>.Instance);
+
+        var ctx = Context(requestObject: null, clientId: clientIdPresent ? "unknown-client" : null,
+            requestUri: "http://127.0.0.1:9/ro");
+        await h.HandleAsync(ctx);
+
+        ctx.IsRejected.Should().BeTrue();
+        ctx.Error.Should().Be("invalid_request_object");
+        fetches.Should().Be(0);
         factory.DidNotReceive().CreateClient(Arg.Any<string>());
     }
 

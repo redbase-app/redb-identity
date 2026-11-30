@@ -745,4 +745,105 @@ public class DynamicRegistrationProcessorTests
         uri.Should().NotContain("?x",
             "query-like fragments of the client_id must not leak into the URL unescaped");
     }
+
+    // ── back-channel logout address check (off by default on 4.7.x, strict when the operator sets the options) ──
+
+    [Theory]
+    [InlineData("https://127.0.0.1/bc-logout")]
+    [InlineData("https://169.254.169.254/bc-logout")]
+    [InlineData("http://203.0.113.10/bc-logout")]
+    public async Task Register_BackchannelLogoutUri_TheGuardRefuses_IsInvalidClientMetadata_WhenTheCheckIsOn(string uri)
+    {
+        SetupManager();
+        var strict = new RedbIdentityOptions
+        {
+            DynamicRegistrationInitialAccessToken = _opts.DynamicRegistrationInitialAccessToken,
+            DynamicRegistrationAllowedGrantTypes = _opts.DynamicRegistrationAllowedGrantTypes,
+        };
+        strict.BackchannelLogout.RequireHttps = true;
+        strict.BackchannelLogout.AllowPrivateNetworkTargets = false;
+        var exchange = CreateExchange(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            BackchannelLogoutUri = uri,
+        });
+
+        await CreateProcessor(strict).Process(exchange);
+
+        var body = exchange.Out!.Body as IDictionary<string, object?>;
+        body!["error"]!.ToString().Should().Be("invalid_client_metadata");
+    }
+
+    [Fact]
+    public async Task Register_BackchannelLogoutUri_OnAPrivateAddress_IsAccepted_WithTheDefaults()
+    {
+        SetupManager();
+        var exchange = CreateExchange(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            BackchannelLogoutUri = "http://rp.internal:8080/bc-logout",
+        });
+
+        await CreateProcessor().Process(exchange);
+
+        var body = exchange.Out!.Body as IDictionary<string, object?>;
+        body!.ContainsKey("error").Should().BeFalse("on 4.7.x the check is off until the operator turns it on");
+    }
+
+    // ── keys: the answer carries only what was stored ──
+
+    private const string OneKeyJwks =
+        """{"keys":[{"kty":"RSA","use":"sig","kid":"k1","alg":"RS256","n":"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw","e":"AQAB"}]}""";
+
+    private async Task<IDictionary<string, object?>> RegisterAsync(DynamicRegistrationRequest request)
+    {
+        SetupManager();
+        var exchange = CreateExchange(request);
+        await CreateProcessor().Process(exchange);
+        var body = (IDictionary<string, object?>)exchange.Out!.Body!;
+        body.ContainsKey("error").Should().BeFalse(body.TryGetValue("error_description", out var d) ? d?.ToString() : null);
+        return body;
+    }
+
+    [Fact]
+    public async Task Register_JwksUri_IsNotAnswered_SinceItIsNotStored()
+    {
+        var body = await RegisterAsync(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            JsonWebKeySetUri = "https://keys.example.com/jwks",
+        });
+
+        body.ContainsKey("jwks_uri").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Register_SecretClient_WithJwks_DoesNotAnswerTheSet_SinceItIsNotStored()
+    {
+        var body = await RegisterAsync(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            JsonWebKeySet = System.Text.Json.JsonDocument.Parse(OneKeyJwks).RootElement,
+        });
+
+        await _manager.Received().PopulateAsync(Arg.Any<object>(),
+            Arg.Is<OpenIddictApplicationDescriptor>(d => d.JsonWebKeySet == null), Arg.Any<CancellationToken>());
+        body.ContainsKey("jwks").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Register_PrivateKeyJwt_WithJwks_StoresAndAnswersTheSet()
+    {
+        var body = await RegisterAsync(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            TokenEndpointAuthMethod = "private_key_jwt",
+            JsonWebKeySet = System.Text.Json.JsonDocument.Parse(OneKeyJwks).RootElement,
+        });
+
+        await _manager.Received().PopulateAsync(Arg.Any<object>(),
+            Arg.Is<OpenIddictApplicationDescriptor>(d => d.JsonWebKeySet != null && d.JsonWebKeySet.Keys.Count == 1),
+            Arg.Any<CancellationToken>());
+        body.ContainsKey("jwks").Should().BeTrue();
+    }
 }

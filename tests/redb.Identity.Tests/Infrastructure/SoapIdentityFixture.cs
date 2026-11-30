@@ -124,8 +124,7 @@ public class SoapIdentityFixture : IAsyncLifetime
         _coreContext = new RouteContext(_sp, "identity");
 
         redb.Route.Abstractions.IProcessor managementAuth = new ManagementBearerAuthProcessor(
-            _sp.GetRequiredService<IOpenIddictValidationFactory>(),
-            _sp.GetRequiredService<IOpenIddictValidationDispatcher>(),
+            _sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
             new[] { identityOptions.ManagementScope, identityOptions.AccountScope });
 
         _coreContext.AddRoutes(new IdentityCoreRouteBuilder(_sp, Options.Create(identityOptions),

@@ -109,6 +109,8 @@ public class EventPipelineTests
     public async Task DeleteApp_WireTap_DispatchesClientDeletedEvent()
     {
         _fixture.Redb.DeleteAsync(300).Returns(true);
+        // The delete revokes the client's tokens first; this client has none.
+        MockRedbQuery.Setup(_fixture.Redb, new List<RedbObject<TokenProps>>());
 
         var exchange = await _fixture.RequestWithHeaders(
             IdentityEndpoints.ManageApps,

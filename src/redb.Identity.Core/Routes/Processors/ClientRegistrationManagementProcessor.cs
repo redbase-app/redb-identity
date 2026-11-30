@@ -167,6 +167,9 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
         IExchange exchange,
         CancellationToken ct)
     {
+        // The client's tokens stop working with it (the resource side checks the stored entry).
+        if (_context.GetIdentityServiceOrDefault<IOpenIddictTokenManager>(exchange) is { } tokens)
+            await tokens.RevokeByApplicationIdAsync(app.id.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
         await manager.DeleteAsync(app, ct);
 
         exchange.Out ??= new redb.Route.Core.Message();
@@ -193,13 +196,26 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
             RedirectUris = app.Props.RedirectUris,
             PostLogoutRedirectUris = app.Props.PostLogoutRedirectUris,
             ApplicationType = app.Props.ApplicationType,
-            TokenEndpointAuthMethod = app.Props.ClientType == "public" ? "none" : "client_secret_basic",
+            TokenEndpointAuthMethod = AuthMethodOf(app.Props),
+            JsonWebKeySet = string.IsNullOrWhiteSpace(app.Props.JsonWebKeySet)
+                ? null : System.Text.Json.JsonDocument.Parse(app.Props.JsonWebKeySet).RootElement.Clone(),
+            JsonWebKeySetUri = app.Props.JwksUri,
             GrantTypes = grantTypes.Length > 0 ? grantTypes : null,
             ResponseTypes = responseTypes.Length > 0 ? responseTypes : null,
             Scope = scopes.Length > 0 ? string.Join(' ', scopes) : null
             // client_secret / registration_access_token are NEVER returned in GET — they were one-time at creation.
         };
     }
+
+    /// <summary>
+    /// The method the client authenticates with, as the server will check it: <c>none</c> for a public client,
+    /// <c>private_key_jwt</c> when it holds an inline key set and no secret, <c>client_secret_basic</c> otherwise.
+    /// </summary>
+    private static string AuthMethodOf(ApplicationProps props) =>
+        props.ClientType == "public" ? "none"
+        : string.IsNullOrEmpty(props.ClientSecret) && !string.IsNullOrWhiteSpace(props.JsonWebKeySet)
+            ? "private_key_jwt"
+            : "client_secret_basic";
 
     private static IDictionary<string, object?> SerializeResponse(DynamicRegistrationResponse response)
     {

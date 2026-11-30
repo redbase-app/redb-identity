@@ -198,6 +198,17 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(request.BackchannelLogoutUri))
+        {
+            var bclErr = await IdentityProcessorHelpers.ValidateBackchannelLogoutUriAsync(
+                request.BackchannelLogoutUri.Trim(), _options.BackchannelLogout, ct).ConfigureAwait(false);
+            if (bclErr is not null)
+            {
+                SetError(exchange, "invalid_client_metadata", bclErr);
+                return;
+            }
+        }
+
         // Determine client type from token_endpoint_auth_method (RFC 7591 §2)
         var authMethod = request.TokenEndpointAuthMethod ?? "client_secret_basic";
         string clientType;
@@ -420,8 +431,9 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
             SoftwareVersion = request.SoftwareVersion,
             ApplicationType = applicationType,
             PostLogoutRedirectUris = request.PostLogoutRedirectUris,
-            JsonWebKeySet = request.JsonWebKeySet,
-            JsonWebKeySetUri = request.JsonWebKeySetUri,
+            // Only what was stored: the inline set is stored for private_key_jwt; a jwks_uri sent here is not
+            // stored by this version, so it is not answered either.
+            JsonWebKeySet = jwksJson is not null ? request.JsonWebKeySet : null,
             RegistrationAccessToken = registrationAccessToken,
             RegistrationClientUri = registrationClientUri,
             RequirePushedAuthorizationRequests = request.RequirePushedAuthorizationRequests,

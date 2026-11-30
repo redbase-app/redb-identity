@@ -385,6 +385,12 @@ public class RedbIdentityOptions
     public ClientKeysOptions ClientKeys { get; set; } = new();
 
     /// <summary>
+    /// Which addresses a client's <c>backchannel_logout_uri</c> may point at, checked at registration and before
+    /// every logout POST. See <see cref="BackchannelLogoutOptions"/>.
+    /// </summary>
+    public BackchannelLogoutOptions BackchannelLogout { get; set; } = new();
+
+    /// <summary>
     /// Z7 (RFC 9101): JWT-Secured Authorization Request. Effective only when
     /// <see cref="IdentityFeatureFlags.EnableJar"/> is <see langword="true"/>.
     /// See <see cref="JarOptions"/>.

@@ -101,7 +101,7 @@ internal static class OutboundUrlGuard
     /// RFC 1918, link-local (incl. the <c>169.254.169.254</c> metadata address), CGNAT,
     /// unique-local IPv6, and IPv4-mapped IPv6 forms of all of those — is treated as internal.
     /// </summary>
-    private static bool IsPublic(IPAddress address)
+    internal static bool IsPublic(IPAddress address)
     {
         // ::ffff:10.0.0.1 must be judged as 10.0.0.1, not as an opaque IPv6 address.
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();

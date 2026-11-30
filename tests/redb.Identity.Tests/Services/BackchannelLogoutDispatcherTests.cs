@@ -29,7 +29,7 @@ public sealed class BackchannelLogoutDispatcherTests
     private static readonly Guid Subject = Guid.Parse("7d6a1f2e-3b4c-4d5e-8f90-a1b2c3d4e5f6");
 
     private static (BackchannelLogoutDispatcher dispatcher, RecordingHandler handler, IRedbService redb, List<RedbObject<ApplicationProps>> apps)
-        CreateDispatcher(SecurityKey? customKey = null)
+        CreateDispatcher(SecurityKey? customKey = null, Action<redb.Identity.Core.Configuration.BackchannelLogoutOptions>? configure = null)
     {
         var rsa = RSA.Create(2048);
         var key = customKey ?? new RsaSecurityKey(rsa.ExportParameters(true)) { KeyId = "test-rsa" };
@@ -45,7 +45,12 @@ public sealed class BackchannelLogoutDispatcherTests
         var factory = Substitute.For<IHttpClientFactory>();
         factory.CreateClient(Arg.Any<string>()).Returns(httpClient);
 
-        var dispatcher = new BackchannelLogoutDispatcher(factory, tokenBuilder);
+        // The example.com relying parties below are not resolved: private targets are allowed unless a test says
+        // otherwise, so the guard checks only scheme and shape and these tests need no DNS.
+        var options = new redb.Identity.Core.Configuration.RedbIdentityOptions();
+        options.BackchannelLogout.AllowPrivateNetworkTargets = true;
+        configure?.Invoke(options.BackchannelLogout);
+        var dispatcher = new BackchannelLogoutDispatcher(factory, tokenBuilder, Options.Create(options));
         var redb = Substitute.For<IRedbService>();
 
         // Stub the batched Query<ApplicationProps>().WhereInRedb(...).ToListAsync() pipeline.
@@ -197,5 +202,64 @@ public sealed class BackchannelLogoutDispatcherTests
             RequestBodies.Add(body);
             return new HttpResponseMessage(NextResponseStatus);
         }
+    }
+
+    // ── outbound guard before every POST ──
+
+    [Fact]
+    public async Task Dispatch_RefusesAPrivateTarget_AndStillDeliversToTheOthers()
+    {
+        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o => o.AllowPrivateNetworkTargets = false);
+        StubApp(apps, 700, "client-internal", "https://127.0.0.1/logout");
+        StubApp(apps, 701, "client-metadata", "https://169.254.169.254/logout");
+        StubApp(apps, 702, "client-public", "https://203.0.113.10/logout");
+
+        var delivered = await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 700L, 701L, 702L });
+
+        delivered.Should().Be(1, "the refused relying parties are skipped, the logout goes on");
+        handler.Requests.Should().ContainSingle().Which.RequestUri!.Host.Should().Be("203.0.113.10");
+    }
+
+    [Fact]
+    public async Task Dispatch_RefusesPlainHttp_WhileHttpsIsRequired()
+    {
+        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o => o.RequireHttps = true);
+        StubApp(apps, 710, "client-http", "http://rp-http.example.com/logout");
+
+        (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 710L })).Should().Be(0);
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Dispatch_AllowsPlainHttp_WhenConfigured()
+    {
+        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o => o.RequireHttps = false);
+        StubApp(apps, 720, "client-http", "http://rp-http.example.com/logout");
+
+        (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 720L })).Should().Be(1);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void On_4_7_x_the_check_is_off_by_default()
+    {
+        var defaults = new redb.Identity.Core.Configuration.BackchannelLogoutOptions();
+        defaults.RequireHttps.Should().BeFalse();
+        defaults.AllowPrivateNetworkTargets.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Dispatch_WithTheDefaults_DeliversToAPrivateHttpAddress()
+    {
+        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o =>
+        {
+            var d = new redb.Identity.Core.Configuration.BackchannelLogoutOptions();
+            o.RequireHttps = d.RequireHttps;
+            o.AllowPrivateNetworkTargets = d.AllowPrivateNetworkTargets;
+        });
+        StubApp(apps, 730, "client-internal", "http://10.0.0.5:8080/logout");
+
+        (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 730L })).Should().Be(1);
+        handler.Requests.Should().ContainSingle();
     }
 }

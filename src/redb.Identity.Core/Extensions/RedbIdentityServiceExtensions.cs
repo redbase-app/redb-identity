@@ -31,6 +31,18 @@ namespace redb.Identity.Core;
 public static class RedbIdentityServiceExtensions
 {
     /// <summary>
+    /// Registers a named <see cref="HttpClient"/> for an address a client chose (its <c>jwks_uri</c>, a JAR
+    /// <c>request_uri</c>, its back-channel logout URI), on <see cref="Services.ClientChosenAddressHandler"/>: it
+    /// connects only to an address its own resolution approved and does not follow redirects (a redirect answer is a
+    /// failed request, <c>HTTP 3xx</c>). <paramref name="allowPrivateNetworkTargets"/> reads the setting of that use.
+    /// </summary>
+    internal static void AddClientChosenAddressHttpClient(
+        IServiceCollection services, string name, Func<Configuration.RedbIdentityOptions, bool> allowPrivateNetworkTargets)
+        => services.AddHttpClient(name)
+            .ConfigurePrimaryHttpMessageHandler(sp => Services.ClientChosenAddressHandler.Create(
+                allowPrivateNetworkTargets(sp.GetRequiredService<IOptions<Configuration.RedbIdentityOptions>>().Value)));
+
+    /// <summary>
     /// Registers the full redb Identity Server: OpenIddict Core (stores) + Server (pipeline + flows + keys).
     /// This is the single production entry point. Tests may call this with options configured for test scenarios.
     /// </summary>
@@ -342,6 +354,10 @@ public static class RedbIdentityServiceExtensions
                 validation.UseLocalServer();
                 validation.UseDataProtection();
 
+                // The token must still be valid in the store: a revoked token, or one whose client was deleted,
+                // stops working at once instead of at its expiry. One store read per validated request.
+                validation.EnableTokenEntryValidation();
+
                 // RFC 9068 §4: the OP's own resource side verifies aud. Tokens minted for an
                 // external API only (scope Resources without an identity:* scope) are
                 // rejected here with 401 — see AttachAccessTokenResources for the composition.
@@ -513,14 +529,16 @@ public static class RedbIdentityServiceExtensions
         // Z7 (RFC 9101) phase 1: resolves a CLIENT's public signing keys — inline JWKS, or a
         // cached, SSRF-guarded fetch of its jwks_uri. Registered unconditionally: it is inert
         // until something asks it for keys, and it is shared by JAR and private_key_jwt.
-        services.AddHttpClient(ClientKeyResolver.HttpClientName);
+        AddClientChosenAddressHttpClient(services, ClientKeyResolver.HttpClientName, o => o.ClientKeys.AllowPrivateNetworkTargets);
         services.TryAddSingleton<IClientKeyResolver, ClientKeyResolver>();
         // Z7 (RFC 9101) phase 3: fetching a request_uri (SSRF-guarded in the handler).
-        services.AddHttpClient(OpenIddict.Handlers.ValidateRequestObjectHandler.HttpClientName);
+        AddClientChosenAddressHttpClient(services, OpenIddict.Handlers.ValidateRequestObjectHandler.HttpClientName,
+            o => o.Jar.RequestUriAllowPrivateNetworkTargets);
 
         // C8: Backchannel logout — signed logout_token JWT + best-effort POST fan-out to RPs.
         // Uses the OpenIddict signing keys (so RPs validate via the same JWKS as id_tokens).
-        services.AddHttpClient("redb-identity-backchannel-logout");
+        AddClientChosenAddressHttpClient(services, "redb-identity-backchannel-logout",
+            o => o.BackchannelLogout.AllowPrivateNetworkTargets);
         services.TryAddSingleton<LogoutTokenBuilder>();
         services.TryAddScoped<BackchannelLogoutDispatcher>();
 

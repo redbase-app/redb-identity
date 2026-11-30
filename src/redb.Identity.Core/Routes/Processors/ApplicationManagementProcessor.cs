@@ -26,10 +26,14 @@ internal sealed class ApplicationManagementProcessor : IProcessor
     private readonly IRouteContext _context;
     private readonly string? _redbName;
 
-    public ApplicationManagementProcessor(IRouteContext context, string? redbName = null)
+    private readonly redb.Identity.Core.Configuration.RedbIdentityOptions _options;
+
+    public ApplicationManagementProcessor(
+        IRouteContext context, string? redbName = null, redb.Identity.Core.Configuration.RedbIdentityOptions? options = null)
     {
         _context = context;
         _redbName = redbName;
+        _options = options ?? new redb.Identity.Core.Configuration.RedbIdentityOptions();
     }
 
     public async Task Process(IExchange exchange, CancellationToken ct = default)
@@ -90,6 +94,13 @@ internal sealed class ApplicationManagementProcessor : IProcessor
 
         err = IdentityProcessorHelpers.ValidateUris(request.PostLogoutRedirectUris, "post-logout redirect URI");
         if (err != null) { SetError(exchange, "validation_error", err); return; }
+
+        if (!string.IsNullOrWhiteSpace(request.BackchannelLogoutUri))
+        {
+            err = await IdentityProcessorHelpers.ValidateBackchannelLogoutUriAsync(
+                request.BackchannelLogoutUri.Trim(), _options.BackchannelLogout, ct).ConfigureAwait(false);
+            if (err != null) { SetError(exchange, "validation_error", err); return; }
+        }
 
         if (request.ClientSecret is not null && request.ClientSecret.Length > IdentityProcessorHelpers.MaxPasswordLength)
         { SetError(exchange, "validation_error", $"ClientSecret must not exceed {IdentityProcessorHelpers.MaxPasswordLength} characters"); return; }
@@ -273,6 +284,9 @@ internal sealed class ApplicationManagementProcessor : IProcessor
             {
                 err = IdentityProcessorHelpers.ValidateUris(new[] { bclTrimmed }, "back-channel logout URL");
                 if (err != null) { SetError(exchange, "validation_error", err); return; }
+                err = await IdentityProcessorHelpers.ValidateBackchannelLogoutUriAsync(bclTrimmed, _options.BackchannelLogout, ct)
+                    .ConfigureAwait(false);
+                if (err != null) { SetError(exchange, "validation_error", err); return; }
                 app.Props.BackchannelLogoutUri = bclTrimmed;
             }
         }
@@ -405,6 +419,11 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         }
 
         var bg = _context.GetIdentityServiceOrDefault<IBackgroundDeletionService>(exchange);
+        // The client's tokens stop working with it: their entries are revoked before the record goes, so the
+        // resource side, which checks the stored entry, refuses them at once.
+        if (_context.GetIdentityServiceOrDefault<IOpenIddictTokenManager>(exchange) is { } tokens)
+            await tokens.RevokeByApplicationIdAsync(id.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+
         await IdentityDeletionHelper.DeleteAsync(_redb, bg, id);
 
         // C15 / per-route CORS: a deleted application may have contributed origins.
