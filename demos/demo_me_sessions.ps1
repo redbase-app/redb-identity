@@ -2,7 +2,19 @@
 #   Bearer auth uses identity:account scope (not identity:manage). Caller can only
 #   touch their own sessions; sub claim is the source of truth, never the body.
 #   Coverage: GET list, DELETE /{id}, DELETE /others, DELETE /current.
+#
+# Sessions are OP sessions: each one is opened by an interactive POST /login (cookie).
+# A password grant (ROPC) opens none, so this demo signs in three "devices" through
+# /login and takes each device's token through authorization_code + PKCE; that token
+# carries the device's session id in the sid claim, which /others and /current use.
+#
+# What a revoke does: the session ends and its cookie no longer signs in silently at
+# /connect/authorize (prompt=none -> login_required). Tokens already issued are left
+# alone and live until they expire; refresh tokens exist only with offline_access,
+# which OIDC Core §11 defines as access while the End-User is not logged in.
+#
 # Usage: pwsh -File demo_me_sessions.ps1
+#requires -Version 7
 
 $BASE = if ($env:IDENTITY_BASE) { $env:IDENTITY_BASE } else { "https://127.0.0.1:5002" }
 $DCR_IAT = if ($env:IDENTITY_DCR_TOKEN) { $env:IDENTITY_DCR_TOKEN } else { "dev-only-initial-access-token-not-for-production" }
@@ -10,6 +22,7 @@ $DCR_AUTH = @{ Authorization = "Bearer $DCR_IAT" }
 $PSDefaultParameterValues['Invoke-RestMethod:SkipCertificateCheck'] = $true
 $PSDefaultParameterValues['Invoke-WebRequest:SkipCertificateCheck'] = $true
 $REDIRECT_CB = if ($BASE -like 'https:*') { 'https://localhost:9999/cb' } else { 'http://localhost:9999/cb' }
+$SCOPE = "openid profile identity:account"
 $timings = [System.Collections.Generic.List[object]]::new()
 
 function Measure-Step {
@@ -31,31 +44,118 @@ function Measure-Step {
     }
 }
 
-function Get-Token {
-    param([string]$ClientId, [string]$ClientSecret, [string]$User, [string]$Pwd)
-    Invoke-RestMethod -Method Post "$BASE/connect/token" `
-      -ContentType "application/x-www-form-urlencoded" `
+function ConvertTo-Base64Url([byte[]]$bytes) {
+    [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+}
+
+function Get-JwtPayload([string]$jwt) {
+    $p = $jwt.Split('.')[1].Replace('-','+').Replace('_','/')
+    switch ($p.Length % 4) { 2 { $p += '==' } 3 { $p += '=' } }
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json
+}
+
+# Query parameters of the Location header of an /connect/authorize answer (no redirects followed).
+function Invoke-Authorize {
+    param($Session, [hashtable]$Body)
+    $resp = $null
+    try {
+        $resp = Invoke-WebRequest -Method Post "$BASE/connect/authorize" -WebSession $Session `
+          -ContentType "application/x-www-form-urlencoded" -Body $Body -MaximumRedirection 0 -ErrorAction Stop
+    } catch {
+        $resp = $_.Exception.Response
+    }
+    $location = if ($resp -is [System.Net.Http.HttpResponseMessage]) { [string]$resp.Headers.Location } else { [string]$resp.Headers["Location"] }
+    if (-not $location) { throw "no Location header on /connect/authorize response" }
+    $kv = @{ location = $location }
+    $u = [uri]::new([uri]$BASE, $location)
+    foreach ($pair in $u.Query.TrimStart('?').Split('&')) {
+        $i = $pair.IndexOf('=')
+        if ($i -gt 0) { $kv[$pair.Substring(0,$i)] = [uri]::UnescapeDataString($pair.Substring($i+1)) }
+    }
+    $kv
+}
+
+# One device: its own cookie jar, POST /login, then code + PKCE for a session-bound token.
+function New-Device {
+    param([int]$N)
+    $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+    try {
+        Invoke-WebRequest -Method Post "$BASE/login" -WebSession $session `
+          -ContentType "application/x-www-form-urlencoded" `
+          -Body @{ username = $user; password = $pwd } -MaximumRedirection 0 -ErrorAction Stop | Out-Null
+    } catch {
+        if ($_.Exception.Response.StatusCode.value__ -notin 200,302) { throw }
+    }
+    if ($session.Cookies.GetCookies("$BASE").Count -lt 1) { throw "no session cookie was set by /login" }
+
+    $verifierBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Fill($verifierBytes)
+    $verifier = ConvertTo-Base64Url $verifierBytes
+    $challenge = ConvertTo-Base64Url ([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($verifier)))
+
+    $kv = Invoke-Authorize $session @{
+        response_type = "code"; client_id = $reg.client_id; redirect_uri = $REDIRECT_CB; scope = $SCOPE
+        code_challenge = $challenge; code_challenge_method = "S256"
+        state = "dev$N-$([Guid]::NewGuid().ToString('N'))"; nonce = [Guid]::NewGuid().ToString('N')
+    }
+    if (-not $kv.code) { throw "authorize did not return a code (got: $($kv.location))" }
+
+    $tok = Invoke-RestMethod -Method Post "$BASE/connect/token" -ContentType "application/x-www-form-urlencoded" `
       -Body @{
-        grant_type    = "password"
-        client_id     = $ClientId
-        client_secret = $ClientSecret
-        username      = $User
-        password      = $Pwd
-        scope         = "openid profile email offline_access identity:account"
+        grant_type = "authorization_code"; client_id = $reg.client_id; client_secret = $reg.client_secret
+        redirect_uri = $REDIRECT_CB; code = $kv.code; code_verifier = $verifier
       }
+    $sid = [string](Get-JwtPayload $tok.id_token).sid
+    if (-not $sid) { throw "id_token of device #$N has no sid claim" }
+    Write-Host "  device #$N session id (sid): $sid"
+    [pscustomobject]@{ N = $N; Session = $session; Sid = $sid; Bearer = @{ Authorization = "Bearer $($tok.access_token)" } }
+}
+
+# Silent sign-in with the device's cookie: a code while its session lives, login_required after a revoke.
+function Test-SilentSignIn {
+    param($Device)
+    $verifierBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Fill($verifierBytes)
+    $challenge = ConvertTo-Base64Url ([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes((ConvertTo-Base64Url $verifierBytes))))
+    $kv = Invoke-Authorize $Device.Session @{
+        response_type = "code"; client_id = $reg.client_id; redirect_uri = $REDIRECT_CB; scope = $SCOPE
+        prompt = "none"; state = "silent-$([Guid]::NewGuid().ToString('N'))"; nonce = [Guid]::NewGuid().ToString('N')
+        code_challenge = $challenge; code_challenge_method = "S256"
+    }
+    if ($kv.code) { return "code" }
+    if ($kv.error) { return $kv.error }
+    throw "unexpected authorize answer: $($kv.location)"
+}
+
+function Get-MySessionIds {
+    param([hashtable]$Bearer)
+    $r = Invoke-RestMethod -Method Get "$BASE/api/v1/identity/me/sessions" -Headers $Bearer
+    $items = if ($null -eq $r) { @() }
+             elseif ($r -is [System.Array]) { $r }
+             elseif ($r.items) { $r.items }
+             else { @($r) }
+    @($items | ForEach-Object { [string]$_.sessionId } | Where-Object { $_ } | Sort-Object)
+}
+
+function Assert-SessionIds {
+    param([string[]]$Actual, [string[]]$Expected, [string]$What)
+    $a = (@($Actual) | Sort-Object) -join ','
+    $e = (@($Expected) | Sort-Object) -join ','
+    if ($a -ne $e) { throw "$What : expected sessions [$e], listed [$a]" }
+    Write-Host "  ✓ $What : [$a]" -ForegroundColor Green
 }
 
 $total = [System.Diagnostics.Stopwatch]::StartNew()
 
-# 1) DCR with identity:account so /me/sessions is authorized.
-$reg = Measure-Step "1. DCR /connect/register (password + identity:account)" {
+# 1) DCR: authorization_code client with identity:account so /me/sessions is authorized.
+$reg = Measure-Step "1. DCR /connect/register (authorization_code + identity:account)" {
     Invoke-RestMethod -Method Post "$BASE/connect/register" -Headers $DCR_AUTH `
       -ContentType "application/json" `
       -Body (@{
         client_name   = "sess-demo"
         redirect_uris = @($REDIRECT_CB)
-        grant_types   = @("password","refresh_token")
-        scope         = "openid profile email offline_access identity:account"
+        grant_types   = @("authorization_code")
+        scope         = $SCOPE
       } | ConvertTo-Json)
 }
 
@@ -73,131 +173,48 @@ Measure-Step "2. account/register" {
       } | ConvertTo-Json)
 } | Out-Null
 
-# 3) Open THREE sessions by hitting /token three times — each ROPC call mints a
-#    fresh session row (different sid claim).
-$sessTokens = @()
-for ($i = 1; $i -le 3; $i++) {
-    $t = Measure-Step "3.$i password grant — open session #$i" {
-        Get-Token $reg.client_id $reg.client_secret $user $pwd
-    }
-    $sessTokens += ,$t
-    Start-Sleep -Milliseconds 250  # let `iat` differ for readability in the list
+# 3) Three devices, three OP sessions.
+$dev = @{}
+foreach ($i in 1..3) {
+    $dev[$i] = Measure-Step "3.$i device #$i : POST /login + authorization_code (PKCE)" { New-Device $i }
 }
-$current = $sessTokens[-1]   # we'll pose as "this device" with the last token
-$bearer  = @{ Authorization = "Bearer $($current.access_token)" }
+if (@($dev.Values.Sid | Sort-Object -Unique).Count -ne 3) { throw "the three logins did not open three distinct sessions" }
 
-# 4) GET /me/sessions — should list at least 3.
-$sessions = Measure-Step "4. GET /api/v1/identity/me/sessions" {
-    Invoke-RestMethod -Method Get "$BASE/api/v1/identity/me/sessions" -Headers $bearer
-}
-$sessions | ConvertTo-Json -Depth 5 | Out-Host
-
-# Detect the array shape — the controller returns either a raw array or
-# { items: [...] } depending on the processor; handle both.
-$items = if ($sessions -is [System.Array]) { $sessions } `
-         elseif ($sessions.items) { $sessions.items } `
-         elseif ($sessions.sessions) { $sessions.sessions } `
-         else { @($sessions) }
-Write-Host "  total sessions listed: $($items.Count)" -ForegroundColor Yellow
-if ($items.Count -lt 3) {
-    Write-Host "  ! expected ≥3 sessions, got $($items.Count) — server may de-dupe by client_id" -ForegroundColor Yellow
-}
-
-# 5) Revoke one specific session by id (pick the first one that is NOT current —
-#    we identify "current" heuristically by trying both `id` / `sessionId` keys).
-$victim = $items | Where-Object {
-    $idVal = if ($_.id) { $_.id } elseif ($_.sessionId) { $_.sessionId } else { $null }
-    $idVal -and ($idVal -ne $current.sid)
-} | Select-Object -First 1
-
-if ($null -ne $victim) {
-    $victimId = if ($victim.id) { $victim.id } else { $victim.sessionId }
-    Measure-Step "5. DELETE /api/v1/identity/me/sessions/$victimId (specific)" {
-        Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/$victimId" -Headers $bearer
-    } | Out-Null
-} else {
-    Write-Host "  (skipping specific-session revoke — couldn't pick a victim id)" -ForegroundColor DarkGray
-}
-
-# 6) Revoke /others — kill all sessions except the one the current bearer was issued for.
-Measure-Step "6. DELETE /api/v1/identity/me/sessions/others" {
-    Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/others" -Headers $bearer
+# 4) GET /me/sessions lists exactly the three sessions.
+Measure-Step "4. GET /me/sessions lists the three sessions" {
+    Assert-SessionIds (Get-MySessionIds $dev[3].Bearer) @($dev[1].Sid, $dev[2].Sid, $dev[3].Sid) "listed"
 } | Out-Null
 
-# 7) After /others — list should now contain only the current session.
-$after = Measure-Step "7. GET /api/v1/identity/me/sessions (after /others)" {
-    Invoke-RestMethod -Method Get "$BASE/api/v1/identity/me/sessions" -Headers $bearer
-}
-$afterItems = if ($after -is [System.Array]) { $after } `
-              elseif ($after.items) { $after.items } `
-              elseif ($after.sessions) { $after.sessions } `
-              else { @($after) }
-Write-Host "  remaining sessions: $($afterItems.Count)" -ForegroundColor Yellow
-if ($afterItems.Count -le 1) {
-    Write-Host "  ✓ /others left only the current session" -ForegroundColor Green
-} else {
-    Write-Host "  ! expected 1 remaining session, got $($afterItems.Count)" -ForegroundColor Yellow
-}
-
-# 8) Verify a previously-issued (now-revoked) access_token can no longer hit /me/sessions.
-#    sessTokens[0] was killed by /others above.
-Measure-Step "8. revoked token rejected (/me/sessions with sessTokens[0])" {
-    try {
-        Invoke-RestMethod -Method Get "$BASE/api/v1/identity/me/sessions" `
-          -Headers @{ Authorization = "Bearer $($sessTokens[0].access_token)" } | Out-Null
-        Write-Host "  ! revoked token still works — session-revocation NOT enforced on access_token" -ForegroundColor Yellow
-    } catch {
-        $code = $null
-        try { $code = $_.Exception.Response.StatusCode.value__ } catch {}
-        if ($code -in 401, 403) {
-            Write-Host "  ✓ rejected: status=$code" -ForegroundColor Green
-        } else {
-            Write-Host "  ! unexpected status=$code (access_token may live until exp regardless of session)" -ForegroundColor Yellow
-        }
-    }
+# 5) DELETE /{id}: device #1's session ends; its cookie no longer signs in silently.
+Measure-Step "5. DELETE /me/sessions/<id> (device #1)" {
+    Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/$($dev[1].Sid)" -Headers $dev[3].Bearer | Out-Null
+    Assert-SessionIds (Get-MySessionIds $dev[3].Bearer) @($dev[2].Sid, $dev[3].Sid) "after revoking device #1"
+    $r = Test-SilentSignIn $dev[1]
+    if ($r -ne "login_required") { throw "device #1 silent sign-in after revoke: expected login_required, got $r" }
+    Write-Host "  ✓ device #1 prompt=none -> login_required" -ForegroundColor Green
+    $r = Test-SilentSignIn $dev[2]
+    if ($r -ne "code") { throw "device #2 silent sign-in while its session lives: expected a code, got $r" }
+    Write-Host "  ✓ device #2 prompt=none -> code (its session is untouched)" -ForegroundColor Green
 } | Out-Null
 
-# 9) DELETE /current — revoke the bearer's own session. Subsequent calls must fail.
-#    NOTE: ROPC-issued tokens may not carry a `sid` claim (session binding is per
-#    OIDC session/cookie flow). When that's the case the server replies
-#    400 sid_unavailable — we accept that as expected and skip step 10.
-$sidUnavailable = $false
-Measure-Step "9. DELETE /api/v1/identity/me/sessions/current" {
-    try {
-        Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/current" -Headers $bearer | Out-Null
-        Write-Host "  ✓ /current revoked" -ForegroundColor Green
-    } catch {
-        $code = $null; $body = $null
-        try { $code = $_.Exception.Response.StatusCode.value__ } catch {}
-        # PS 7+: response body lives on $_.ErrorDetails.Message; PS 5 uses GetResponseStream.
-        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $body = $_.ErrorDetails.Message }
-        if (-not $body) {
-            try {
-                $sr = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())
-                $body = $sr.ReadToEnd()
-            } catch {}
-        }
-        if ($code -eq 400 -and $body -match 'sid_unavailable') {
-            Write-Host "  (skipped: ROPC token has no sid claim — sid_unavailable is expected)" -ForegroundColor DarkGray
-            $script:sidUnavailable = $true
-        } else { throw }
-    }
+# 6) DELETE /others: everything but the caller's own session (the sid of its token) ends.
+Measure-Step "6. DELETE /me/sessions/others (from device #3)" {
+    Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/others" -Headers $dev[3].Bearer | Out-Null
+    Assert-SessionIds (Get-MySessionIds $dev[3].Bearer) @($dev[3].Sid) "after /others"
+    $r = Test-SilentSignIn $dev[2]
+    if ($r -ne "login_required") { throw "device #2 silent sign-in after /others: expected login_required, got $r" }
+    Write-Host "  ✓ device #2 prompt=none -> login_required" -ForegroundColor Green
 } | Out-Null
 
-if (-not $sidUnavailable) {
-    Measure-Step "10. /me/sessions after /current (expect 401/403)" {
-        try {
-            Invoke-RestMethod -Method Get "$BASE/api/v1/identity/me/sessions" -Headers $bearer | Out-Null
-            Write-Host "  ! current bearer still works after self-revoke" -ForegroundColor Yellow
-        } catch {
-            $code = $null
-            try { $code = $_.Exception.Response.StatusCode.value__ } catch {}
-            if ($code -in 401, 403) {
-                Write-Host "  ✓ rejected: status=$code" -ForegroundColor Green
-            } else { throw }
-        }
-    } | Out-Null
-}
+# 7) DELETE /current: the caller's own session ends.
+Measure-Step "7. DELETE /me/sessions/current (device #3)" {
+    Invoke-RestMethod -Method Delete "$BASE/api/v1/identity/me/sessions/current" -Headers $dev[3].Bearer | Out-Null
+    $r = Test-SilentSignIn $dev[3]
+    if ($r -ne "login_required") { throw "device #3 silent sign-in after /current: expected login_required, got $r" }
+    Write-Host "  ✓ device #3 prompt=none -> login_required" -ForegroundColor Green
+    # The access token was issued before the revoke and lives until it expires (see the header).
+    Assert-SessionIds (Get-MySessionIds $dev[3].Bearer) @() "after /current, with the token issued before it"
+} | Out-Null
 
 $total.Stop()
 Write-Host ""

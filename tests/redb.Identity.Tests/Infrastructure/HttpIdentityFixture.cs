@@ -105,6 +105,9 @@ public sealed class HttpIdentityFixture : IAsyncLifetime
         // Transport options with the test port
         var transportOptions = new IdentityTransportOptions();
         transportOptions.Http.PublicPort = Port;
+        // Loopback only: a test listener on every interface makes the OS firewall ask about each new
+        // test binary path.
+        transportOptions.Http.Host = "localhost";
         transportOptions.Http.CorsEnabled = true;
         // Use AdditionalAllowedOrigins (the new CSV slot) so the per-request resolver
         // matches and echoes a single origin verbatim. The deprecated CorsOrigins still

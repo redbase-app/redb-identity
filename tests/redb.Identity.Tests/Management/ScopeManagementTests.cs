@@ -64,8 +64,8 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -83,8 +83,8 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("duplicate");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("duplicate");
     }
 
     // ── Read ──
@@ -133,8 +133,8 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Update ──
@@ -168,14 +168,16 @@ public class ScopeManagementTests
     [Fact]
     public async Task Delete_ValidId_ReturnsSuccess()
     {
+        // The delete looks the record up first; it exists and is of this resource.
+        _redb.LoadAsync<ScopeProps>(3).Returns(new RedbObject<ScopeProps>(new ScopeProps()) { id = 3 });
         _redb.DeleteAsync(3).Returns(true);
 
         var exchange = CreateExchange("delete", new Dictionary<string, object?> { ["id"] = 3L });
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         exchange.Properties["identity-event-type"].Should().Be("ScopeDeleted");
     }
 
@@ -213,9 +215,9 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("invalid characters");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("invalid characters");
     }
 
     [Fact]
@@ -229,9 +231,9 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("DisplayName");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("DisplayName");
     }
 
     [Fact]
@@ -245,8 +247,8 @@ public class ScopeManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("Description");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("Description");
     }
 }

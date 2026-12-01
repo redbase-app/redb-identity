@@ -45,7 +45,10 @@ public sealed class CreateFederationProviderRequest
     [Required, StringLength(200, MinimumLength = 1)]
     public required string ClientId { get; init; }
 
-    /// <summary>OAuth2 client_secret. Encrypted at rest via DataProtection. Write-only.</summary>
+    /// <summary>
+    /// OAuth2 client_secret. Encrypted at rest via DataProtection. Write-only. Null or the empty string = no secret;
+    /// a value of white space only is refused (<c>validation_error</c>).
+    /// </summary>
     public string? ClientSecret { get; init; }
 
     public string[]? Scopes { get; init; }
@@ -62,7 +65,10 @@ public sealed class UpdateFederationProviderRequest
     public string? DisplayName { get; init; }
     public string? Authority { get; init; }
     public string? ClientId { get; init; }
-    /// <summary>Send a new value to rotate, or empty string to clear. Null = leave unchanged.</summary>
+    /// <summary>
+    /// Send a new value to rotate, or empty string to clear. Null = leave unchanged. A value of white space only is
+    /// refused (<c>validation_error</c>).
+    /// </summary>
     public string? ClientSecret { get; init; }
     public string[]? Scopes { get; init; }
     public bool? AutoProvision { get; init; }

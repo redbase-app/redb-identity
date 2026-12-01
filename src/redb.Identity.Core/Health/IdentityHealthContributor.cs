@@ -61,8 +61,37 @@ public sealed class IdentityHealthContributor : IModuleHealthContributor
         if (!dataProtectionOk)
             return HealthStatus.Degraded;
 
+        if (!await CheckDeliveryBacklogAsync(ct).ConfigureAwait(false))
+            return HealthStatus.Degraded;
+
         return HealthStatus.Healthy;
     }
+
+    /// <summary>
+    /// The oldest undelivered outbox row (webhooks, audit targets) is younger than
+    /// <c>Identity:Delivery:DegradedAfter</c>. Older means the worker is not running or a destination has
+    /// been failing that long: deliveries wait, nothing is lost, so Degraded and not Unhealthy. A table that
+    /// cannot be read counts as fine here; the database probe reports that.
+    /// </summary>
+    private async Task<bool> CheckDeliveryBacklogAsync(CancellationToken ct)
+    {
+        var backlog = _serviceProvider.GetService<redb.Identity.Core.Events.DeliveryBacklog>();
+        var options = _serviceProvider.GetService<IOptions<redb.Identity.Core.Configuration.RedbIdentityOptions>>();
+        if (backlog is null || options is null) return true;
+
+        var stats = await backlog.GetAsync(ct).ConfigureAwait(false);
+        var limit = options.Value.Delivery.DegradedAfter;
+        if (BacklogWithin(stats, limit)) return true;
+
+        _logger.LogWarning(
+            "Identity health: {Pending} outbox row(s) undelivered, the oldest for {Age:N0} s (limit {Limit:N0} s).",
+            stats!.Pending, stats.OldestSeconds, limit.TotalSeconds);
+        return false;
+    }
+
+    /// <summary>The health rule: no reading, nothing pending, or the oldest pending row within the limit.</summary>
+    internal static bool BacklogWithin(redb.Identity.Core.Events.OutboxStats? stats, TimeSpan limit)
+        => stats is null || stats.Pending == 0 || stats.OldestSeconds <= limit.TotalSeconds;
 
     private async Task<bool> CheckDatabaseAsync(CancellationToken ct)
     {

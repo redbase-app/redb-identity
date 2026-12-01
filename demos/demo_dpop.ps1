@@ -206,19 +206,34 @@ $tok = Measure-Step "3. ROPC /connect/token + DPoP proof (expect token_type=DPoP
 }
 Write-Host "  access_token  : $($tok.access_token.Substring(0,32))…"
 
-# 4) GET /connect/userinfo with DPoP-bound token (RFC 9449 §7.1 — ath required).
+# 4) GET /connect/userinfo with the DPoP-bound token (RFC 9449 §7.1: the DPoP scheme, a proof with ath).
 $userinfoUrl = "$BASE/connect/userinfo"
-Measure-Step "4. GET /connect/userinfo (Authorization: Bearer <token> + DPoP proof)" {
+Measure-Step "4. GET /connect/userinfo (Authorization: DPoP <token> + DPoP proof)" {
     $ath   = Get-Ath $tok.access_token
     $proof = New-DpopProof -Htm GET -Htu $userinfoUrl -Ath $ath
     $ui = Invoke-RestMethod -Method Get $userinfoUrl `
       -Headers @{
-        Authorization = "Bearer $($tok.access_token)"
+        Authorization = "DPoP $($tok.access_token)"
         DPoP          = $proof
       }
     $ui | ConvertTo-Json -Depth 5 | Out-Host
     if ($ui.sub) { Write-Host "  ✓ sub = $($ui.sub)" -ForegroundColor Green }
     return $ui
+} | Out-Null
+
+# 4b) The same token under the Bearer scheme, even with a valid proof, is refused: RFC 9449 §7.1 binds a DPoP token
+#     to the DPoP scheme, so a token that leaks without its key cannot be replayed as a plain bearer token.
+Measure-Step "4b. GET /connect/userinfo (Authorization: Bearer <DPoP-bound token>) → 401 invalid_token" {
+    $ath   = Get-Ath $tok.access_token
+    $proof = New-DpopProof -Htm GET -Htu $userinfoUrl -Ath $ath
+    $r = Invoke-WebRequest -Method Get $userinfoUrl -SkipHttpErrorCheck `
+      -Headers @{
+        Authorization = "Bearer $($tok.access_token)"
+        DPoP          = $proof
+      }
+    if ($r.StatusCode -ne 401) { throw "expected 401 for the Bearer scheme, got $($r.StatusCode): $($r.Content)" }
+    if ($r.Content -notmatch 'invalid_token') { throw "expected error invalid_token, got: $($r.Content)" }
+    Write-Host "  ✓ Bearer scheme refused: 401 invalid_token" -ForegroundColor Green
 } | Out-Null
 
 # 5) Refresh with DPoP (RFC 9449 §5 — bound refresh_token).

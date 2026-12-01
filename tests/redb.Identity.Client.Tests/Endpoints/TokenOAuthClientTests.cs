@@ -18,7 +18,7 @@ public sealed class TokenOAuthClientTests
             GrantType = "client_credentials",
             ClientId = "cli",
             ClientSecret = "sec",
-            Scope = "identity.admin",
+            Scope = "identity:read",
         });
 
         var req = fx.Handler.Requests.Single();
@@ -30,7 +30,7 @@ public sealed class TokenOAuthClientTests
             .And.Contain("client_id=cli")
             .And.Contain("client_secret=sec");
         // scope value may be URL-encoded
-        (body.Contains("scope=identity.admin") || body.Contains("scope=identity%2Eadmin")).Should().BeTrue();
+        (body.Contains("scope=identity%3Aread") || body.Contains("scope=identity:read")).Should().BeTrue();
         resp.AccessToken.Should().Be("abc");
     }
 

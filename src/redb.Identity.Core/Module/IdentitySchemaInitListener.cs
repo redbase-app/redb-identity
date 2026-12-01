@@ -12,7 +12,7 @@ namespace redb.Identity.Core.Module;
 /// <summary>
 /// Initializes redb base infrastructure (_objects/_schemes/_values/etc.) and synchronises all
 /// Identity PROPS schemas (<see cref="IdentitySchemaRegistry.Types"/>) before any Identity route
-/// starts. Registered from <see cref="InitRoute.main"/> via
+/// starts. Registered from <c>redb.Identity.Core.Module.InitRoute.main</c> via
 /// <c>context.AddLifecycleListener(...)</c>. Runs in <see cref="OnContextStarting"/> —
 /// guaranteed to complete BEFORE any route (including the HTTP facade) processes its first
 /// exchange, so downstream processors can assume every <c>*Props</c> scheme exists.

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Contracts.Validation;
 using redb.Route.Abstractions;
@@ -50,10 +51,10 @@ public abstract class IdentityControllerBase : RedbController
 
         if (IsUnbound(endpointUri))
         {
-            return new
+            return new ErrorResponse
             {
-                error = "not_found",
-                error_description = "This deployment does not expose the requested endpoint."
+                Error = "not_found",
+                ErrorDescription = "This deployment does not expose the requested endpoint."
             };
         }
 
@@ -75,6 +76,14 @@ public abstract class IdentityControllerBase : RedbController
             var method = httpIn.GetHeader<string>("redbHttp.Method");
             if (!string.IsNullOrEmpty(method))
                 msg.Headers["redbHttp.Method"] = method;
+            // The caller's address (the transport's, set by the HTTP consumer and its proxy rules, never by the
+            // caller) and User-Agent, so the audit row of the change says where it came from.
+            var remote = httpIn.GetHeader<string>("redbHttp.RemoteAddress");
+            if (!string.IsNullOrEmpty(remote))
+                msg.Headers["redbHttp.RemoteAddress"] = remote;
+            var userAgent = httpIn.GetHeader<string>("User-Agent");
+            if (!string.IsNullOrEmpty(userAgent))
+                msg.Headers["User-Agent"] = userAgent;
         }
 
         // CreateChild gives the inner exchange its own fresh DI scope inherited from the

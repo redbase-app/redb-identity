@@ -266,7 +266,7 @@ internal sealed class MeFederatedIdentitiesProcessor : IProcessor
             await redb.SaveAsync(oidcObj).ConfigureAwait(false);
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { unlinked = true, providerId };
+        exchange.Out.Body = new FederatedIdentityUnlinkedResponse { ProviderId = providerId };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.FederatedIdentityUnlinked;
         exchange.Properties["identity-event-data"] = new

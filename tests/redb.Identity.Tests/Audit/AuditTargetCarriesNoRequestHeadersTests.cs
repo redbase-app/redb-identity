@@ -103,6 +103,7 @@ public sealed class AuditTargetCarriesNoRequestHeadersTests
         var roleMarker = "\"RoleId\":" + roleId + ",";
         await WaitForAsync(m => (m.Headers.GetValueOrDefault("details")?.ToString() ?? "").Contains(roleMarker));
         await Task.Delay(1500); // the second call's tap, if it raised one, lands shortly after
+        await _fx.DeliverOutboxAsync();
 
         var forRole = _fx.AuditTargetMessages
             .Where(m => (m.Headers.GetValueOrDefault("details")?.ToString() ?? "").Contains(roleMarker))
@@ -149,6 +150,7 @@ public sealed class AuditTargetCarriesNoRequestHeadersTests
         ((exchange.Out ?? exchange.In).Body?.ToString() ?? "").Should().NotBeNull();
 
         await Task.Delay(1500); // the tap is fire-and-forget
+        await _fx.DeliverOutboxAsync();
         _fx.AuditTargetMessages.Should().NotContain(m => m.Body.Contains(scopeName),
             "a read raises no event and its answer goes nowhere");
     }
@@ -174,6 +176,7 @@ public sealed class AuditTargetCarriesNoRequestHeadersTests
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
+            await _fx.DeliverOutboxAsync();
             foreach (var m in _fx.AuditTargetMessages)
                 if (match(m))
                     return m;

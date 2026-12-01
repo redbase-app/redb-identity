@@ -91,10 +91,8 @@ public sealed class LdapGroupMapper
         if (_groupCache?.TryGetValue(name, out var cached) == true)
             return cached;
 
-        var existing = await _redb.Query<GroupProps>()
-            .WhereRedb(o => o.Name == name)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
+        // By the unique name key, so a CN that differs only in case maps onto the existing group.
+        var existing = await _groupService.FindGroupByNameAsync(name, ct).ConfigureAwait(false);
 
         if (existing is not null)
         {

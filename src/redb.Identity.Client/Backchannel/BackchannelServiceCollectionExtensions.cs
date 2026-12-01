@@ -11,6 +11,8 @@ namespace redb.Identity.Client.Backchannel;
 /// </summary>
 public static class BackchannelServiceCollectionExtensions
 {
+    internal const string AuthorityOption = "BackchannelIdentityClientOptions.Authority";
+
     /// <summary>
     /// Register the W6-0 backchannel client (<see cref="IBackchannelIdentityClient"/>).
     /// Coexists with the regular user-context <c>IIdentityClient</c> registration; the
@@ -21,13 +23,16 @@ public static class BackchannelServiceCollectionExtensions
         this IServiceCollection services,
         Action<BackchannelIdentityClientOptions> configure)
     {
-        services.Configure(configure);
+        services.AddOptions<BackchannelIdentityClientOptions>()
+            .Configure(configure)
+            .Validate(o => o.Authority is { IsAbsoluteUri: true }, AuthorityDiscovery.MissingAuthorityMessage(AuthorityOption))
+            .ValidateOnStart();
 
-        // Token-acquisition HttpClient (no auth header — calls /connect/token directly).
+        // Token-acquisition HttpClient (no auth header): discovery and the token endpoint are absolute addresses
+        // taken from BackchannelIdentityClientOptions.Authority, not from BaseUrl.
         services.AddHttpClient<BackchannelTokenProvider>((sp, http) =>
         {
             var o = sp.GetRequiredService<IOptions<BackchannelIdentityClientOptions>>().Value;
-            http.BaseAddress = o.BaseUrl;
             http.Timeout = o.Timeout;
         });
 

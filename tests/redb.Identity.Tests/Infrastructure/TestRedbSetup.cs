@@ -185,11 +185,10 @@ public static class TestRedbSetup
             : "Server=127.0.0.1,1433;Database=redb;User Id=sa;Password=1;TrustServerCertificate=true;Command Timeout=600;Max Pool Size=100;";
 
     /// <summary>
-    /// Synthesize a per-call unique SQLite database file under the temp dir
-    /// so parallel xUnit collections never collide. Override via
-    /// <c>REDB_SQLITE_CS</c> for a pinned path or <c>:memory:</c>. Use
-    /// <see cref="CreateSqliteScratchPath"/> when a single test needs to
-    /// share storage across multiple redb instances (multi-replica probes).
+    /// The SQLite database of this test process: one file per process under the temp dir, shared by every
+    /// fixture of the process, never by another process. Override via <c>REDB_SQLITE_CS</c> for a pinned path
+    /// or <c>:memory:</c>. Use <see cref="CreateSqliteScratchPath"/> when a single test needs to share storage
+    /// across multiple redb instances (multi-replica probes).
     /// </summary>
     public static string ResolveSqliteConnectionString()
     {
@@ -199,33 +198,63 @@ public static class TestRedbSetup
 
         var path = CreateSqliteScratchPath();
 
-        // Once per test process, before anyone opens it: wipe a scratch DB (and its WAL/SHM) left
-        // behind by a PREVIOUS run. A Ctrl-C during an open transaction leaves the file in
-        // "database is locked" state, and because the scratch path is fixed (intentionally — some
-        // tests need several redb instances pointing at one physical DB) the next run inherits that
-        // lock and stalls on retries until the 30s timeout, cascading across the whole suite.
-        // Guarded with Interlocked so that when concurrent fixtures resolve the same fixed path,
-        // only the FIRST caller deletes — never a live file another fixture has already opened.
+        // Once per test process, before anyone opens it: remove the files of test processes that no longer
+        // run (a killed run leaves its database with its -wal and -shm) and whatever an earlier process with
+        // this process id left, and remove this process's files when it ends. Guarded with Interlocked so
+        // that, of the fixtures resolving the path at once, only the first one sweeps.
         if (Interlocked.Exchange(ref _sqliteScratchCleaned, 1) == 0)
         {
-            foreach (var f in new[] { path, path + "-wal", path + "-shm" })
+            SweepSqliteScratchFiles();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
-                try { if (File.Exists(f)) File.Delete(f); }
-                catch { /* still held by something → leave it, best-effort */ }
-            }
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                DeleteSqliteFiles(SqliteScratchPath);
+            };
         }
 
         return BuildSqliteConnectionString(path);
     }
 
+    private const string SqliteScratchPrefix = "redb-test-identity-";
+
+    // Two test processes on one machine (two worktrees, or two sessions) must never share a database: a delivery
+    // worker of one process would deliver the outbox rows of the other.
+    private static readonly string SqliteScratchPath =
+        Path.Combine(Path.GetTempPath(), $"{SqliteScratchPrefix}{Environment.ProcessId}.db");
+
     /// <summary>
-    /// Allocate a new temp-file path for SQLite. Use the resulting path in
+    /// The SQLite database file of this test process. Use the resulting path in
     /// <see cref="BuildSqliteConnectionString"/> twice (or more) when a test
     /// needs multiple redb instances pointing at the same physical DB.
     /// </summary>
-    public static string CreateSqliteScratchPath() =>
-        Path.Combine(Path.GetTempPath(), $"redb-test-identity.db");
-//        Path.Combine(Path.GetTempPath(), $"redb-test-{Guid.NewGuid():N}.db");
+    public static string CreateSqliteScratchPath() => SqliteScratchPath;
+
+    private static void SweepSqliteScratchFiles()
+    {
+        foreach (var file in Directory.EnumerateFiles(Path.GetTempPath(), SqliteScratchPrefix + "*.db"))
+        {
+            var pid = Path.GetFileNameWithoutExtension(file)[SqliteScratchPrefix.Length..];
+            if (!int.TryParse(pid, out var id)) continue;
+            if (id == Environment.ProcessId || !IsRunning(id)) DeleteSqliteFiles(file);
+        }
+    }
+
+    private static bool IsRunning(int processId)
+    {
+        try { using var process = System.Diagnostics.Process.GetProcessById(processId); return !process.HasExited; }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static void DeleteSqliteFiles(string path)
+    {
+        foreach (var f in new[] { path, path + "-wal", path + "-shm" })
+        {
+            try { if (File.Exists(f)) File.Delete(f); }
+            catch (IOException) { /* still held: the next start sweeps it */ }
+            catch (UnauthorizedAccessException) { /* still held: the next start sweeps it */ }
+        }
+    }
 
     /// <summary>Compose a SQLite connection string from a file path with the
     /// per-test defaults (file-based, ReadWriteCreate, no shared cache —
@@ -260,7 +289,10 @@ public static class TestRedbSetup
                    : ".so";
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
+            // Public mirror layout first (redb.SQLite at the top level), then the development repository layout (redb.DB/src).
             var candidate = Path.Combine(dir.FullName, "redb.SQLite", "native", "build", "redbsqlite" + suffix);
+            if (!File.Exists(candidate))
+                candidate = Path.Combine(dir.FullName, "redb.DB", "src", "redb.SQLite", "native", "build", "redbsqlite" + suffix);
             if (File.Exists(candidate))
             {
                 SqliteDataSource.NativeExtensionPath = candidate;

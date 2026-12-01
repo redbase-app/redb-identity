@@ -48,6 +48,9 @@ $port = $listener.LocalEndpoint.Port
 $listener.Stop()
 $receiverPath = "/webhook"
 $receiverUrl = "http://127.0.0.1:$port$receiverPath"
+# The receiver job and this script share the deliveries through a file in the temp folder
+# ($env:TEMP is not set on Linux; GetTempPath() is on every platform).
+$deliveryFile = Join-Path ([System.IO.Path]::GetTempPath()) "webhook-deliveries-$port.json"
 
 # Storage for received deliveries (cross-runspace via shared variable)
 $Global:WebhookDeliveries = [System.Collections.Generic.List[object]]::new()
@@ -58,17 +61,17 @@ $Global:WebhookCancellation = $false
 # breaks the GetContext block on parent-side cleanup so Remove-Job returns
 # in milliseconds instead of waiting the default 120s timeout.
 $receiver = Start-Job -ScriptBlock {
-    param($port, $path)
+    param($port, $path, $deliveryFile)
     $listener = [System.Net.HttpListener]::new()
+    # HttpListener takes prefixes ending in '/' only; a request to $path without it still matches.
     $listener.Prefixes.Add("http://127.0.0.1:$port$path/")
-    $listener.Prefixes.Add("http://127.0.0.1:$port$path")
     $listener.Prefixes.Add("http://127.0.0.1:$port/__shutdown/")
     $listener.Start()
     $records = [System.Collections.Generic.List[object]]::new()
     while ($listener.IsListening) {
         try {
             $ctx = $listener.GetContext()
-            if ($ctx.Request.Url.AbsolutePath -eq "/__shutdown") {
+            if ($ctx.Request.Url.AbsolutePath.TrimEnd('/') -eq "/__shutdown") {
                 $ctx.Response.StatusCode = 200
                 $ctx.Response.Close()
                 break
@@ -91,7 +94,7 @@ $receiver = Start-Job -ScriptBlock {
             })
 
             # Persist after every delivery so the parent can poll.
-            $records | ConvertTo-Json -Depth 8 -Compress | Set-Content -Path "$env:TEMP\webhook-deliveries-$port.json"
+            $records | ConvertTo-Json -Depth 8 -Compress | Set-Content -Path $deliveryFile -ErrorAction Stop
 
             $ctx.Response.StatusCode = 200
             $ctx.Response.ContentLength64 = 0
@@ -101,13 +104,23 @@ $receiver = Start-Job -ScriptBlock {
         }
     }
     $listener.Stop()
-} -ArgumentList $port, $receiverPath
+} -ArgumentList $port, $receiverPath, $deliveryFile
 Write-Host "started mock receiver on $receiverUrl (job=$($receiver.Id))" -ForegroundColor Gray
 
+# The job starts a new pwsh process; wait until its listener accepts before any event is fired.
+$ready = [System.Diagnostics.Stopwatch]::StartNew()
+while ($true) {
+    $probe = [System.Net.Sockets.TcpClient]::new()
+    try { $probe.Connect([System.Net.IPAddress]::Loopback, $port); break } catch {} finally { $probe.Dispose() }
+    if ($receiver.State -ne 'Running' -or $ready.Elapsed.TotalSeconds -gt 30) {
+        throw "mock receiver did not start: $((Receive-Job $receiver 2>&1) -join ' | ')"
+    }
+    Start-Sleep -Milliseconds 100
+}
+
 function Read-Deliveries {
-    $f = "$env:TEMP\webhook-deliveries-$port.json"
-    if (-not (Test-Path $f)) { return @() }
-    try { return Get-Content $f -Raw | ConvertFrom-Json } catch { return @() }
+    if (-not (Test-Path $deliveryFile)) { return @() }
+    try { return Get-Content $deliveryFile -Raw | ConvertFrom-Json } catch { return @() }
 }
 
 function Wait-Delivery {
@@ -204,7 +217,6 @@ if (-not $newSecret) { throw "rotate-secret did not return new secret" }
 if ($newSecret -eq $secret) { throw "rotate-secret returned the same value" }
 
 # Clear file so wait sees only the next delivery
-$deliveryFile = "$env:TEMP\webhook-deliveries-$port.json"
 if (Test-Path $deliveryFile) { Remove-Item $deliveryFile -Force }
 
 $login2 = "wh2_$suffix"
@@ -257,7 +269,7 @@ Measure-Step "12. cleanup" {
     # so PowerShell waits the full default 120s for the job to "complete"
     # cleanly. Sending a request to a freed listener immediately makes
     # GetContext throw → the runspace exits → Remove-Job returns instantly.
-    try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/__shutdown" -TimeoutSec 1 | Out-Null } catch {}
+    try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/__shutdown/" -TimeoutSec 1 | Out-Null } catch {}
     Remove-Job $receiver -Force -ErrorAction SilentlyContinue
     if (Test-Path $deliveryFile) { Remove-Item $deliveryFile -Force }
 } | Out-Null

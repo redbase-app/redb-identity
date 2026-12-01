@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using redb.Identity.Client.Internal;
 
 namespace redb.Identity.Client.Backchannel;
 
@@ -7,12 +8,14 @@ namespace redb.Identity.Client.Backchannel;
 /// Caches a <c>client_credentials</c> access token for the backchannel client.
 /// Isolated from the global <see cref="Auth.IAccessTokenProvider"/> registration so a
 /// Web BFF can keep its user-context provider while this one serves machine-context
-/// requests.
+/// requests. The token comes from the <c>token_endpoint</c> of the discovery document at
+/// <see cref="BackchannelIdentityClientOptions.Authority"/>.
 /// </summary>
 internal sealed class BackchannelTokenProvider : IDisposable
 {
     private readonly HttpClient _http;
     private readonly IOptions<BackchannelIdentityClientOptions> _opts;
+    private readonly AuthorityDiscovery _discovery;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private string? _cachedToken;
     private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
@@ -21,7 +24,7 @@ internal sealed class BackchannelTokenProvider : IDisposable
     {
         _http = http;
         _opts = opts;
-        _http.BaseAddress = opts.Value.BaseUrl;
+        _discovery = new AuthorityDiscovery(http, opts.Value.Authority, BackchannelServiceCollectionExtensions.AuthorityOption);
     }
 
     public async Task<string?> GetAccessTokenAsync(CancellationToken ct = default)
@@ -39,6 +42,7 @@ internal sealed class BackchannelTokenProvider : IDisposable
             if (string.IsNullOrEmpty(opts.ClientId) || string.IsNullOrEmpty(opts.ClientSecret))
                 throw new InvalidOperationException(
                     "BackchannelTokenProvider requires BackchannelIdentityClientOptions.ClientId and ClientSecret.");
+            var tokenEndpoint = await _discovery.GetEndpointAsync("token_endpoint", ct).ConfigureAwait(false);
 
             var form = new FormUrlEncodedContent(new[]
             {
@@ -48,7 +52,7 @@ internal sealed class BackchannelTokenProvider : IDisposable
                 new KeyValuePair<string, string>("scope", string.Join(' ', opts.Scopes)),
             });
 
-            using var resp = await _http.PostAsync("/connect/token", form, ct).ConfigureAwait(false);
+            using var resp = await _http.PostAsync(tokenEndpoint, form, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);

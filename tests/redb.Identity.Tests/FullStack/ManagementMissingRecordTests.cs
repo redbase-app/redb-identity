@@ -44,6 +44,13 @@ public class ManagementMissingRecordTests
         new object?[] { "PUT", $"/api/v1/identity/claim-definitions/{MissingId}", """{"displayName":"x"}""" },
         new object?[] { "PUT", $"/api/v1/identity/federation-providers/{MissingId}", """{"displayName":"x"}""" },
         new object?[] { "DELETE", $"/api/v1/identity/federation-providers/{MissingId}", null },
+        new object?[] { "DELETE", $"/api/v1/identity/users/{MissingId}", null },
+        new object?[] { "DELETE", $"/api/v1/identity/applications/{MissingId}", null },
+        new object?[] { "DELETE", $"/api/v1/identity/scopes/{MissingId}", null },
+        new object?[] { "DELETE", $"/api/v1/identity/claim-definitions/{MissingId}", null },
+        new object?[] { "DELETE", $"/api/v1/identity/groups/{MissingId}", null },
+        new object?[] { "GET", $"/api/v1/identity/groups/{MissingId}/members", null },
+        new object?[] { "GET", $"/api/v1/identity/groups/{MissingId}/members/1/check", null },
     };
 
     [Theory]

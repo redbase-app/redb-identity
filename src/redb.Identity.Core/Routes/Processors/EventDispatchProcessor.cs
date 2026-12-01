@@ -60,11 +60,18 @@ internal sealed class EventDispatchProcessor : IProcessor
                 .ToDictionary(p => p.Name, p => (object?)p.GetValue(obj))
         };
 
+        // A management call carries the validated token (ManagementBearerAuthProcessor): its client and subject
+        // are who made the change. Only the subject and the client id are read, never the token.
+        var actor = exchange.GetProperty<System.Security.Claims.ClaimsPrincipal>("identity:management-principal");
+        var actorClientId = actor?.FindFirst(global::OpenIddict.Abstractions.OpenIddictConstants.Claims.ClientId)?.Value;
+        var actorSubject = actor?.FindFirst(global::OpenIddict.Abstractions.OpenIddictConstants.Claims.Subject)?.Value;
+
         var identityEvent = new IdentityEvent
         {
             EventType = eventType,
             Timestamp = _timeProvider.GetUtcNow(),
-            ClientId = exchange.In.GetHeader<string>("client_id"),
+            ClientId = exchange.In.GetHeader<string>("client_id") ?? actorClientId,
+            ActorSubject = actorSubject,
             // user_id resolution order: explicit header (top priority) →
             // UserId field on the identity-event-data payload (the common
             // shape — most emitters stamp it). Keeps per-user audit filters
@@ -104,6 +111,7 @@ internal sealed class EventDispatchProcessor : IProcessor
         exchange.Out.Headers["timestamp"] = identityEvent.Timestamp;
         exchange.Out.Headers["user_id"] = identityEvent.UserId ?? (object)DBNull.Value;
         exchange.Out.Headers["client_id"] = identityEvent.ClientId ?? (object)DBNull.Value;
+        exchange.Out.Headers["actor_subject"] = identityEvent.ActorSubject ?? (object)DBNull.Value;
         exchange.Out.Headers["ip_address"] = identityEvent.IpAddress ?? (object)DBNull.Value;
         exchange.Out.Headers["user_agent"] = identityEvent.UserAgent ?? (object)DBNull.Value;
         // Typed details — the PROPS sink owns its own persistence encoding (DetailsJson column).

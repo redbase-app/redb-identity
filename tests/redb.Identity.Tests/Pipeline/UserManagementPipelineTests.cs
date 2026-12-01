@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Common;
 using AwesomeAssertions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -85,8 +86,8 @@ public class UserManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "create" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.In.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -107,8 +108,8 @@ public class UserManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "change-password" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.In.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
     }
 
     [Fact]
@@ -125,8 +126,8 @@ public class UserManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "change-password" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((string)body.error).Should().Be("invalid_password");
+        var body = exchange.In.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("invalid_password");
     }
 
     [Fact]

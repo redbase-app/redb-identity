@@ -18,18 +18,12 @@ public class ApplicationManagementTests
     private readonly IRedbService _redb = Substitute.For<IRedbService>();
     private readonly IOpenIddictApplicationManager _appManager = Substitute.For<IOpenIddictApplicationManager>();
     private readonly ApplicationManagementProcessor _processor;
-    private readonly ApplicationManagementProcessor _strictBackchannel;
 
     public ApplicationManagementTests()
     {
         var context = MockRouteContext.CreateWithServices(_redb,
             (typeof(IOpenIddictApplicationManager), _appManager));
         _processor = new ApplicationManagementProcessor(context);
-        // The back-channel logout check turned on, as an operator sets it on 4.7.x.
-        var strict = new redb.Identity.Core.Configuration.RedbIdentityOptions();
-        strict.BackchannelLogout.RequireHttps = true;
-        strict.BackchannelLogout.AllowPrivateNetworkTargets = false;
-        _strictBackchannel = new ApplicationManagementProcessor(context, options: strict);
     }
 
     private static TestExchange CreateExchange(string operation, object? body = null)
@@ -92,16 +86,16 @@ public class ApplicationManagementTests
         {
             ClientId = "bcl-app", ClientSecret = "secret", ClientType = "confidential", BackchannelLogoutUri = uri,
         });
-        await _strictBackchannel.Process(create);
-        System.Text.Json.JsonSerializer.Serialize(create.Out!.Body).Should().Contain("validation_error");
+        await _processor.Process(create);
+        create.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("validation_error");
         await _appManager.DidNotReceive().CreateAsync(Arg.Any<OpenIddictApplicationDescriptor>(), Arg.Any<CancellationToken>());
 
         var app = MockRedbQuery.CreateObject<ApplicationProps>(9, "Bcl app",
             new ApplicationProps { ClientId = "bcl-app-2", ClientType = "confidential" });
         _redb.LoadAsync<ApplicationProps>(9).Returns(app);
         var update = CreateExchange("update", new UpdateApplicationRequest { Id = "9", BackchannelLogoutUri = uri });
-        await _strictBackchannel.Process(update);
-        System.Text.Json.JsonSerializer.Serialize(update.Out!.Body).Should().Contain("validation_error");
+        await _processor.Process(update);
+        update.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("validation_error");
         app.Props.BackchannelLogoutUri.Should().BeNull();
     }
 
@@ -112,8 +106,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -127,8 +121,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -142,8 +136,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -158,8 +152,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("duplicate");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("duplicate");
 
         await _appManager.DidNotReceive().CreateAsync(
             Arg.Any<OpenIddictApplicationDescriptor>(),
@@ -212,8 +206,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Update ──
@@ -242,6 +236,50 @@ public class ApplicationManagementTests
     }
 
     [Fact]
+    public async Task Update_RequestUris_AreStored_Echoed_AndCleared()
+    {
+        var app = MockRedbQuery.CreateObject<ApplicationProps>(6, "Jar app",
+            new ApplicationProps { ClientId = "jar-app", ClientType = "confidential" });
+        _redb.LoadAsync<ApplicationProps>(6).Returns(app);
+        _redb.SaveAsync(Arg.Any<RedbObject<ApplicationProps>>()).Returns(6L);
+
+        var set = CreateExchange("update", new UpdateApplicationRequest
+        {
+            Id = "6",
+            RequestUris = ["https://app.example.com/ro.jwt#hash", "https://app.example.com/ro.jwt#hash", "https://app.example.com/ro2.jwt"],
+        });
+        await _processor.Process(set);
+        set.Out!.Body.Should().BeOfType<ApplicationResponse>().Subject.RequestUris
+            .Should().Equal("https://app.example.com/ro.jwt#hash", "https://app.example.com/ro2.jwt");
+
+        var leave = CreateExchange("update", new UpdateApplicationRequest { Id = "6", DisplayName = "Renamed" });
+        await _processor.Process(leave);
+        app.Props.RequestUris.Should().HaveCount(2, "null leaves the list alone");
+
+        var clear = CreateExchange("update", new UpdateApplicationRequest { Id = "6", RequestUris = [] });
+        await _processor.Process(clear);
+        app.Props.RequestUris.Should().BeNull("an empty array clears the list");
+    }
+
+    [Theory]
+    [InlineData("not a uri")]
+    [InlineData("ftp://app.example.com/ro.jwt")]
+    [InlineData("https://user:pw@app.example.com/ro.jwt")]
+    public async Task Update_InvalidRequestUri_IsRefused(string requestUri)
+    {
+        var app = MockRedbQuery.CreateObject<ApplicationProps>(8, "Jar app",
+            new ApplicationProps { ClientId = "jar-app-2", ClientType = "confidential" });
+        _redb.LoadAsync<ApplicationProps>(8).Returns(app);
+
+        var exchange = CreateExchange("update", new UpdateApplicationRequest { Id = "8", RequestUris = [requestUri] });
+        await _processor.Process(exchange);
+
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("validation_error");
+        app.Props.RequestUris.Should().BeNull();
+        await _redb.DidNotReceive().SaveAsync(Arg.Any<RedbObject<ApplicationProps>>());
+    }
+
+    [Fact]
     public async Task Update_NotFound_ReturnsNotFoundError()
     {
         _redb.LoadAsync<ApplicationProps>(999).Returns((RedbObject<ApplicationProps>?)null);
@@ -250,8 +288,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Delete ──
@@ -259,14 +297,16 @@ public class ApplicationManagementTests
     [Fact]
     public async Task Delete_ValidId_ReturnsSuccess()
     {
+        // The delete looks the record up first; it exists and is of this resource.
+        _redb.LoadAsync<ApplicationProps>(7).Returns(new RedbObject<ApplicationProps>(new ApplicationProps()) { id = 7 });
         _redb.DeleteAsync(7).Returns(true);
 
         var exchange = CreateExchange("delete", new Dictionary<string, object?> { ["id"] = 7L });
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         exchange.Properties["identity-event-type"].Should().Be("ClientDeleted");
     }
 
@@ -277,8 +317,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     // ── List ──
@@ -310,8 +350,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("invalid_operation");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("invalid_operation");
     }
 
     // ── Missing operation header ──
@@ -337,9 +377,9 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("ConsentType");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("ConsentType");
     }
 
     [Fact]
@@ -353,9 +393,9 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("ApplicationType");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("ApplicationType");
     }
 
     [Fact]
@@ -369,9 +409,9 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("post-logout redirect URI");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("post-logout redirect URI");
     }
 
     [Fact]
@@ -385,9 +425,9 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("DisplayName");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("DisplayName");
     }
 
     [Fact]
@@ -400,8 +440,8 @@ public class ApplicationManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("invalid characters");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("invalid characters");
     }
 }

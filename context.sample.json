@@ -189,6 +189,11 @@
           "RequestUriAllowPrivateNetworkTargets": true,
           "RequestUriRequireHttps": false
         },
+        "BackchannelLogout": {
+          "//": "Dev/demo only: demo_backchannel_logout registers a receiver on a loopback HTTP listener, so private targets and plain http are allowed. PROD: remove this section (defaults require https to a public address).",
+          "AllowPrivateNetworkTargets": true,
+          "RequireHttps": false
+        },
 
         "DynamicRegistrationAllowedGrantTypes": [ "authorization_code", "refresh_token", "password", "client_credentials", "urn:ietf:params:oauth:grant-type:device_code", "urn:ietf:params:oauth:grant-type:token-exchange" ],
         "//DynamicRegistrationAllowedScopesSecurity": [
@@ -616,6 +621,8 @@
         "//IssuerNote": "Mirror of Identity:Issuer (identity.core context). Tsak isolates context property buckets, so the HTTP facade can't read identity.core's Identity:Issuer directly. Drives discovery URLs + cookie Secure flag (https => Secure).",
         "Http": {
           "//": [
+            "Host             — bind address of both ports. Default 0.0.0.0 (every interface);",
+            "                   127.0.0.1 keeps them on the loopback behind a local proxy.",
             "PublicPort       — OIDC protocol + discovery (token, userinfo, .well-known/*).",
             "                   DEFAULT 5002 chosen to avoid the busy 8080 family (Docker friendly).",
             "                   Must match redb.Identity.Web appsettings.json -> Identity:Authority.",

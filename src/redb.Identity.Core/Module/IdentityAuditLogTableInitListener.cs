@@ -83,6 +83,8 @@ internal sealed class IdentityAuditLogTableInitListener : IRouteLifecycleListene
         try
         {
             await redb.Context.ExecuteAsync(sql).ConfigureAwait(false);
+            if (resourceName.EndsWith("sqlite_create_table.sql", StringComparison.Ordinal))
+                await AddSqliteColumnAsync(redb, "identity_audit_log", "actor_subject", "TEXT").ConfigureAwait(false);
             logger.LogInformation(
                 "redb.Identity: identity_audit_log ensured ({Provider}).", provider);
         }
@@ -97,7 +99,26 @@ internal sealed class IdentityAuditLogTableInitListener : IRouteLifecycleListene
         }
     }
 
-    private static string? ReadEmbedded(string resourceName)
+    /// <summary>
+    /// SQLite has no <c>ADD COLUMN IF NOT EXISTS</c>: a table created by an earlier version gains the column here.
+    /// A second process that added it first makes this ALTER fail with "duplicate column name", which means the
+    /// column is there; anything else propagates.
+    /// </summary>
+    internal static async Task AddSqliteColumnAsync(IRedbService redb, string table, string column, string type)
+    {
+        var present = await redb.Context.ExecuteScalarAsync<long>(
+            $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'").ConfigureAwait(false);
+        if (present > 0) return;
+        try
+        {
+            await redb.Context.ExecuteAsync($"ALTER TABLE {table} ADD COLUMN {column} {type}").ConfigureAwait(false);
+        }
+        catch (Exception e) when (e.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))
+        {
+        }
+    }
+
+    internal static string? ReadEmbedded(string resourceName)
     {
         var asm = typeof(IdentityAuditLogTableInitListener).Assembly;
         using var stream = asm.GetManifestResourceStream(resourceName);

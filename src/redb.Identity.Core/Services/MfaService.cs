@@ -39,6 +39,9 @@ public sealed partial class MfaService
     /// <summary>Sliding-window length for OTP rate limiting (B6).</summary>
     private static readonly TimeSpan OtpRateLimitWindow = TimeSpan.FromHours(1);
 
+    /// <summary>How long an e-mail or SMS one-time code stays valid.</summary>
+    private static readonly TimeSpan OtpLifetime = TimeSpan.FromMinutes(5);
+
     public MfaService(
         IRedbService redb,
         IEnumerable<IMfaMethod> methods,
@@ -50,11 +53,17 @@ public sealed partial class MfaService
         ILogger<MfaService> logger,
         TimeProvider? timeProvider = null,
         ILoggerFactory? loggerFactory = null,
-        IServerSideOtpStore? otpStore = null)
+        IServerSideOtpStore? otpStore = null,
+        IEmailNotificationChannel? emailNotificationChannel = null)
     {
         _redb = redb;
         _methods = methods.ToDictionary(m => m.MethodId, StringComparer.OrdinalIgnoreCase);
-        _channels = channels.ToDictionary(c => c.ChannelId, StringComparer.OrdinalIgnoreCase);
+        var channelMap = channels.ToDictionary(c => c.ChannelId, StringComparer.OrdinalIgnoreCase);
+        // E-mail OTP goes out through the host's e-mail channel (SMTP when Smtp.Enabled is on), unless the host
+        // registered an IMfaDeliveryChannel of its own for "email".
+        if (emailNotificationChannel is not null && !channelMap.ContainsKey("email"))
+            channelMap["email"] = new EmailMfaDeliveryChannel(emailNotificationChannel, OtpLifetime);
+        _channels = channelMap;
         _stateProtector = stateProtector;
         _setupTokenProtector = setupTokenProtector;
         _options = options.Value;
@@ -119,6 +128,12 @@ public sealed partial class MfaService
     /// <see cref="ConfirmSetupAsync"/>. <b>Does NOT mutate <see cref="MfaProps"/> or save anything
     /// to the database</b> — the candidate secret/destination lives only in the setup token until
     /// confirm. This eliminates the "two parallel setups race-overwrite the secret" bug (B5).
+    /// <para>
+    /// E-mail: the one-time code goes to the candidate address now, and the result carries <c>mfa_state</c>, which
+    /// confirm takes together with the code and the setup token. The only database write is the OTP rate-limit
+    /// counter on the user's MFA record (created disabled if the user has none yet) and the server-side OTP.
+    /// SMS is not changed: its setup sends nothing.
+    /// </para>
     /// </summary>
     /// <param name="destination">Phone/email for SMS/Email; ignored by TOTP.</param>
     public async Task<MfaSetupResult> SetupAsync(long userId, string methodId, string username, string? destination = null, CancellationToken ct = default)
@@ -135,6 +150,23 @@ public sealed partial class MfaService
             return initiation.ClientResult;
         }
 
+        var setupJti = Guid.NewGuid();
+        var clientResult = initiation.ClientResult;
+
+        if (string.Equals(method.MethodId, "email", StringComparison.OrdinalIgnoreCase))
+        {
+            var (protectedState, error) = await SendEnrollmentCodeAsync(
+                userId, username, method.MethodId, initiation.Destination!, setupJti, ct).ConfigureAwait(false);
+            if (error is not null)
+                return new MfaSetupResult { MethodId = method.MethodId, Extra = error };
+
+            var extra = new Dictionary<string, object>(clientResult.Extra ?? new Dictionary<string, object>())
+            {
+                ["mfa_state"] = protectedState!
+            };
+            clientResult = clientResult with { Extra = extra };
+        }
+
         var token = _setupTokenProtector.Protect(new MfaSetupTokenPayload
         {
             UserId = userId,
@@ -142,12 +174,67 @@ public sealed partial class MfaService
             EncryptedSecret = initiation.EncryptedSecret,
             Destination = initiation.Destination,
             IssuedAt = _timeProvider.GetUtcNow(),
-            Jti = Guid.NewGuid()
+            Jti = setupJti
         });
 
         _logger.LogDebug("MFA setup token issued: userId={UserId}, method={Method}", userId, methodId);
 
-        return initiation.ClientResult with { SetupToken = token };
+        return clientResult with { SetupToken = token };
+    }
+
+    /// <summary>
+    /// Sends the one-time code of an e-mail enrollment to the candidate <paramref name="destination"/> and returns
+    /// the protected <see cref="MfaState"/> bound to <paramref name="setupJti"/>, or the error the setup answers with
+    /// (<c>error</c> = description, <c>error_code</c> = OAuth-style code). Rate-limited like a sign-in challenge.
+    /// </summary>
+    private async Task<(string? ProtectedState, Dictionary<string, object>? Error)> SendEnrollmentCodeAsync(
+        long userId, string username, string methodId, string destination, Guid setupJti, CancellationToken ct)
+    {
+        static Dictionary<string, object> Fail(string code, string description) =>
+            new() { ["error"] = description, ["error_code"] = code };
+
+        if (!_channels.TryGetValue(methodId, out var channel) || _otpStore is null)
+            return (null, Fail("no_channel", "No delivery channel is configured for this method"));
+
+        var obj = await LoadOrCreateMfaPropsAsync(userId, ct).ConfigureAwait(false);
+        var retryAfter = CheckOtpRateLimit(obj.Props);
+        if (retryAfter > 0)
+        {
+            _securityLogger.LogWarning("MFA enrollment code rate-limited: userId={UserId}, retryAfter={RetryAfter}s", userId, retryAfter);
+            return (null, Fail("rate_limited", $"Too many codes requested; retry after {retryAfter} seconds"));
+        }
+
+        // The slot is taken before delivery, success or failure alike (same rule as sign-in challenges).
+        UpdateOtpRateLimitCounters(obj.Props);
+        await _redb.SaveAsync(obj).ConfigureAwait(false);
+
+        var masked = EmailMfaMethod.MaskEmail(destination);
+        var issued = await _otpStore.IssueAsync(userId, methodId, masked, OtpLifetime, ct).ConfigureAwait(false);
+
+        try
+        {
+            await channel.SendCodeAsync(destination, issued.PlaintextCode, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "MFA enrollment code delivery failed: userId={UserId}, channel={Channel}", userId, methodId);
+            return (null, Fail("delivery_failed", "The verification code could not be delivered"));
+        }
+
+        var state = new MfaState
+        {
+            Jti = Guid.NewGuid(),
+            UserId = userId,
+            Username = username,
+            OtpJti = issued.Jti,
+            OtpDestination = masked,
+            OtpMethod = methodId,
+            OtpExpiresAt = issued.ExpiresAt,
+            SetupJti = setupJti,
+        };
+
+        _logger.LogDebug("MFA enrollment code sent: userId={UserId}, method={Method}", userId, methodId);
+        return (_stateProtector.Protect(state), null);
     }
 
     /// <summary>
@@ -185,6 +272,16 @@ public sealed partial class MfaService
             return null;
         }
 
+        // E-mail: the code must be the one sent for THIS setup token (to the candidate address), not a sign-in
+        // code sent to the confirmed one. SMS keeps its rule unchanged.
+        if (string.Equals(methodId, "email", StringComparison.OrdinalIgnoreCase)
+            && (state?.SetupJti is not { } stateSetupJti || stateSetupJti != payload.Jti))
+        {
+            _logger.LogWarning("MFA setup confirm rejected: the code was not sent for this setup token (userId={UserId}, method={Method})",
+                userId, methodId);
+            return null;
+        }
+
         var initiation = new MfaSetupInitiation
         {
             MethodId = payload.MethodId,
@@ -214,6 +311,7 @@ public sealed partial class MfaService
         {
             var (codes, hashedCodes) = GenerateRecoveryCodes();
             obj.Props.RecoveryCodes = hashedCodes;
+            obj.Props.RecoveryCodesPepperId = _pepperProvider.PepperId;
             plainCodes = codes;
         }
         else
@@ -316,10 +414,15 @@ public sealed partial class MfaService
             // Iterate the full list even after a match to avoid leaking match-position via timing.
             var matchIndex = -1;
             bool needsRehash = false;
+            var peppers = _pepperProvider.PeppersFor(props.RecoveryCodesPepperId);
+            if (peppers.Count == 0)
+                _securityLogger.LogWarning(
+                    "MFA recovery codes were hashed with pepper {PepperId}, which is no longer configured.",
+                    props.RecoveryCodesPepperId);
             for (int i = 0; i < props.RecoveryCodes.Count; i++)
             {
                 var stored = props.RecoveryCodes[i];
-                bool isMatch = VerifyRecoveryCodeHash(stored, code, out var legacy);
+                bool isMatch = VerifyRecoveryCodeHash(stored, code, peppers, out var legacy);
                 if (isMatch && matchIndex < 0)
                 {
                     matchIndex = i;
@@ -392,6 +495,7 @@ public sealed partial class MfaService
             // doc) so this does not weaken the revocation guarantee.
             ArchiveRecoveryCodes(obj.Props, reason: "disable");
             obj.Props.RecoveryCodes = null;
+            obj.Props.RecoveryCodesPepperId = null;
         }
         else if (string.Equals(obj.Props.DefaultMethod, methodId, StringComparison.OrdinalIgnoreCase))
         {
@@ -439,6 +543,7 @@ public sealed partial class MfaService
         // B9 / BUG-8: archive the previous batch before overwriting.
         ArchiveRecoveryCodes(obj.Props, reason: "regenerate");
         obj.Props.RecoveryCodes = hashedCodes;
+        obj.Props.RecoveryCodesPepperId = _pepperProvider.PepperId;
         await _redb.SaveAsync(obj).ConfigureAwait(false);
 
         _logger.LogDebug("MFA recovery codes regenerated: userId={UserId}", userId);
@@ -701,7 +806,7 @@ public sealed partial class MfaService
         var normalized = NormalizeRecoveryCode(code);
         var salt = RandomNumberGenerator.GetBytes(16);
         var iterations = _options.RecoveryCodePbkdf2Iterations;
-        var hash = Pbkdf2Hash(normalized, salt, iterations);
+        var hash = Pbkdf2Hash(normalized, salt, iterations, _pepperProvider.Pepper);
         return string.Concat(
             "pbkdf2$",
             iterations.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -715,9 +820,11 @@ public sealed partial class MfaService
     /// Returns true if <paramref name="presentedCode"/> matches the stored hash.
     /// Sets <paramref name="legacyFormat"/> = true when the stored hash is the pre-B4 SHA-256 hex
     /// representation (so the caller can log a migration event). Always uses constant-time
-    /// comparison on the byte representation.
+    /// comparison on the byte representation. A PBKDF2 hash is checked with each of
+    /// <paramref name="peppers"/> (the set's own pepper, or for a set without a pepper id the current
+    /// one and then the previous ones); none matches when the list is empty.
     /// </summary>
-    private bool VerifyRecoveryCodeHash(string stored, string presentedCode, out bool legacyFormat)
+    private bool VerifyRecoveryCodeHash(string stored, string presentedCode, IReadOnlyList<byte[]> peppers, out bool legacyFormat)
     {
         legacyFormat = false;
         var normalized = NormalizeRecoveryCode(presentedCode);
@@ -736,8 +843,10 @@ public sealed partial class MfaService
                 expected = Convert.FromBase64String(parts[3]);
             }
             catch (FormatException) { return false; }
-            var actual = Pbkdf2Hash(normalized, salt, iterations, expected.Length);
-            return CryptographicOperations.FixedTimeEquals(actual, expected);
+            var match = false;
+            foreach (var pepper in peppers)
+                match |= CryptographicOperations.FixedTimeEquals(Pbkdf2Hash(normalized, salt, iterations, pepper, expected.Length), expected);
+            return match;
         }
 
         // Legacy format: hex-encoded SHA-256 of the normalized code (no salt, no pepper).
@@ -754,9 +863,8 @@ public sealed partial class MfaService
         return CryptographicOperations.FixedTimeEquals(storedBytes, legacyExpected);
     }
 
-    private byte[] Pbkdf2Hash(string normalizedCode, byte[] salt, int iterations, int outputLength = 32)
+    private static byte[] Pbkdf2Hash(string normalizedCode, byte[] salt, int iterations, byte[] pepper, int outputLength = 32)
     {
-        var pepper = _pepperProvider.Pepper;
         var codeBytes = Encoding.UTF8.GetBytes(normalizedCode);
         var pwd = new byte[codeBytes.Length + pepper.Length];
         Buffer.BlockCopy(codeBytes, 0, pwd, 0, codeBytes.Length);

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Contracts.Webhooks;
 
@@ -38,6 +39,7 @@ public sealed class WebhookSubscriptionResponse
     /// Plaintext HMAC secret — populated ONLY on the create response and
     /// the secret-rotate response. List / get / update never return it.
     /// </summary>
+    [OneTimeSecret]
     [JsonPropertyName("hmacSecret")]
     public string? HmacSecret { get; set; }
 

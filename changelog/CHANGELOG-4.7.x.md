@@ -1,0 +1,194 @@
+# redb.Identity changelog: 4.7.x
+
+Releases of the 4.7 line, moved here unchanged from CHANGELOG.md, which keeps the latest released line only.
+Newer releases: [CHANGELOG.md](../CHANGELOG.md).
+
+## [4.7.8] — 2026-11-30
+
+### Changed
+
+- **Identity 4.7.8 and its images run on redb 4.7.8, with its fixes for a save from an older Props class and for
+  filters on a field of a dictionary entry.** A database needs no conversion step. Packages: `redb.Identity.Core`.
+- **The `redb-identity-app` template starts `redb-identity-full:4.7.8`.** A project created from an earlier pack moves by
+  setting `IDENTITY_VERSION=4.7.8` and building the web part with
+  `--build-arg IDENTITY_IMAGE=ghcr.io/redbase-app/redb-identity-full:4.7.8`.
+
+### Fixed
+
+- **Back-channel logout addresses can be held to the outbound URL rules.** Setting
+  `Identity:BackchannelLogout:RequireHttps=true` and `:AllowPrivateNetworkTargets=false` checks a
+  `backchannel_logout_uri` at registration and before every logout notification; on 4.7.x both are open by default,
+  so nothing changes until you set them. Turn the check on, or set an initial access token, when dynamic registration
+  is open; a later release turns the check on by default. Packages: `redb.Identity.Core`.
+- **Requests to client-registered addresses connect only where the address check allowed.** For a `jwks_uri`, a JAR
+  `request_uri` or a back-channel logout URI the server now resolves the host once at connect time and connects only
+  to an address that passes the same rules as the check before the request. A deployment that goes out through an
+  HTTP proxy keeps working; there the check by name is the server's only check and the proxy's policy applies. Packages: `redb.Identity.Core`.
+- **Requests to client-registered addresses do not follow redirects.** A `jwks_uri`, a JAR `request_uri` or a
+  back-channel logout URI that answers with a redirect now fails instead of being followed. A client whose address
+  redirects (for example from `http` to `https`, or to a new host) registers the final address. Packages: `redb.Identity.Core`.
+- **The management API, SCIM and the account endpoints check each access token against its stored entry.** A token
+  revoked at the revocation endpoint, or a token of a client that was deleted, is refused with `401` right away rather
+  than at its expiry. Each such request reads the token entry once from the store. Packages: `redb.Identity.Core`.
+- **Dynamic registration answers only what it stored.** The registration answer echoed `jwks_uri`, and `jwks` for
+  clients other than `private_key_jwt`, although neither was stored. The answer now carries only the stored `jwks`; a
+  client that needs its `jwks_uri` used has it set through the management API. Packages: `redb.Identity.Core`.
+- **The registration read (RFC 7592) names the real auth method.** `GET /connect/register/{client_id}` answered
+  `token_endpoint_auth_method: client_secret_basic` for every confidential client; a client with keys and no secret is
+  now answered `private_key_jwt`, and the read also returns its stored `jwks` and `jwks_uri`. Packages: `redb.Identity.Core`.
+- **A JAR `request_uri` is fetched only for a known client.** The authorization endpoint now checks `client_id` before
+  it fetches a `request_uri`. A request without `client_id`, or with an unknown one, is refused with
+  `invalid_request_object` and the address is never contacted. Requests from registered clients behave as before.
+
+## [4.7.7] — 2026-11-28
+
+### Changed
+
+- **Identity 4.7.7 and its images run on redb 4.7.7, which makes fewer round trips per Pro list call and runs several
+  groupings faster.** Identity's own code is unchanged. A database needs no conversion step. Packages: `redb.Identity.Core`.
+
+## [4.7.6] — 2026-11-27
+
+### Changed
+
+- **Identity 4.7.6 and its images run on redb 4.7.6, which loads pages with less memory and plans more queries through
+  the indexes.** Identity's own code is unchanged. A database needs no conversion step. Packages: `redb.Identity.Core`.
+
+## [4.7.5] — 2026-11-24
+
+### Security
+
+- **Dynamic client registration no longer answers from the Idempotency-Key cache.** A second caller that sent the same
+  `Idempotency-Key` to `POST /connect/register` received the first registration's answer, its `client_secret`
+  included. A repeated registration now registers another client. Packages: `redb.Identity.Core`.
+- **The Idempotency-Key cache no longer keeps a secret, and a repeat no longer shows it again.** Webhook create and
+  rotate-secret, client secret rotation, MFA enrollment and recovery codes were cached with their answer, secret
+  included; a repeat now gets `{"replayed":true,"secretWithheld":true,...}`. Earlier records go with the cleanup once
+  they expire; to remove them at once, see the upgrade notes. Packages: `redb.Identity.Core`. Upgrade: [UPGRADING.md](../UPGRADING.md#idempotency-records-keep-no-secrets).
+
+### Changed
+
+- **Identity 4.7.5 runs on redb 4.7.5, which stores `TimeSpan` and `TimeOnly` as ticks.** Identity's own data holds no
+  such values, so an existing Identity database needs no conversion before the first start. Every node and image that
+  shares the database still moves to 4.7.5 together; there is no way back except a backup. Packages: `redb.Identity.Core`.
+
+### Fixed
+
+- **Changing the role of, or removing, a user who is not a member of the group answers `404`, not `500`.** The same
+  holds when the group itself does not exist. `PUT` and `DELETE /groups/{id}/members/{userId}` answered
+  `server_error` for such a request. Packages: `redb.Identity.Core`.
+- **A management request for a role or a group that does not exist answers `404`, not `500`.** Updating a role, and
+  updating, moving, adding a child or a member to, or reading the tree, path or children of a group with an unknown
+  id answered `server_error`. They now answer `404 not_found`, like the other management endpoints. Packages: `redb.Identity.Core`.
+- **A SCIM user create refused by a unique key answers with the SCIM error document and names the right attribute.**
+  On SQLite the loser of two concurrent `POST /scim/v2/Users` could get `409` with the management error body instead
+  of the SCIM error with `scimType: "uniqueness"` (RFC 7644 3.12). And a create whose e-mail was taken was told that
+  its `userName` already exists; the detail now names the e-mail. Packages: `redb.Identity.Core`.
+- **An audit event whose row could not be written is counted.** A failed insert into `identity_audit_log` was only
+  logged, so a gap in the audit trail showed up nowhere an operator alerts on. The meter `RedbIdentity` now has the
+  counter `identity.audit.write_failures` (tag `event_type`); the event itself still goes on to webhooks and targets. Packages: `redb.Identity.Core`.
+- **The metric `identity.unique_violation` now counts.** It was defined and documented but nothing ever added to
+  it. A unique-key violation that the server answers with the general `409 duplicate` is now counted, tagged
+  `scheme` and `column` with what collided when the database says so (`unknown` otherwise). Packages: `redb.Identity.Core`.
+- **A webhook delivery now waits for the subscriber no longer than the subscription's `timeoutMs`.** The value was
+  stored and returned by the management API but not applied: every attempt waited up to the transport's own
+  default, 30 seconds over http. A subscriber that answers later than `timeoutMs` (default 5000) is now a failed
+  attempt and is retried by the subscription's `maxAttempts` and `retryBackoffMs`. Packages: `redb.Identity.Core`.
+- **Updating a webhook subscription with `PUT /api/v1/identity/webhooks/{id}` works.** Every such request was refused
+  with `400 validation_error` ("Body must be an UpdateWebhookSubscriptionRequest"); a subscription could only be
+  deleted and created again. The fields sent are changed now, the others are left as they were. Packages: `redb.Identity.Core`.
+- **An unreadable HTTP Basic client credential on the token endpoint gets 401 `invalid_client` instead of a 500.** A
+  Basic value that is not base64 used to be answered with 500 and the text "An unexpected error occurred while
+  processing the request". It is now answered with 401 `invalid_client`, also on introspection and revocation. Packages: `redb.Identity.Core`, `redb.Identity.Http`.
+- **A failed notification mail no longer writes the recipient address to the error log.** The log line names the
+  template and the mail endpoint; the address, which is personal data, is left out. Packages: `redb.Identity.Core`.
+- **Expired idempotency records are deleted.** They were ignored by the cache but stayed in the database; the hourly
+  timer route `identity-idempotency-cleanup` now deletes them in batches (`Identity:IdempotencyCleanupInterval`,
+  `Identity:IdempotencyCleanupBatchSize`). Packages: `redb.Identity.Core`, `redb.Identity.Contracts`.
+- **The admin MFA endpoints accept the granular MFA scopes.** A token with `identity:mfa:write` may run every
+  operation under `/api/v1/identity/mfa` for any user, one with `identity:mfa:read` may read a user's MFA status.
+  Before, these endpoints admitted only `identity:manage`. Review which clients hold `identity:mfa:write`: it now
+  lets them set up, reset and disable another user's second factor. Packages: `redb.Identity.Core`.
+- **`MfaWebAuthnRegistered` and `MfaWebAuthnRevoked` reach the audit from self-service.** Registering or deleting a
+  WebAuthn credential through `/api/v1/identity/me/webauthn` recorded only the generic `MfaSelfService:webauthn:*`
+  event; it now records the specific one. Packages: `redb.Identity.Core`.
+- **`/connect/revocation` answers an error with 400, or 401 for `invalid_client`, instead of 200.** It used to send
+  status 200 with the error in the body, so a client that checks only the status took a refused request for a
+  revocation; such a client now sees the failure. A valid or unknown token is still answered with 200. Packages: `redb.Identity.Http`.
+- **The `demos/grpc-viewer` sample builds again.** `dotnet run` in that folder failed with MSB6004 (`protoc` not
+  found under an empty tools path) on every platform: the sample named its target framework in a way that made the
+  restore skip the build files of `Grpc.Tools`. Only the sample's project file changed.
+
+## [4.7.4] — 2026-11-18
+
+### Security
+
+- **A blank `DynamicRegistrationInitialAccessToken` now counts as not configured.** An empty or whitespace value
+  means open registration, so an anonymous registrant is refused the administrative scopes (`identity:*` other than
+  `identity:account`, and `scim`) whatever `DynamicRegistrationAllowedScopes` lists. Check your configuration: to
+  require a token for registration set a non-blank value; to turn registration off set `EnableDynamicRegistration` to false. Packages: `redb.Identity.Core`. Upgrade: [UPGRADING.md](../UPGRADING.md#dynamic-client-registration-check-the-initial-access-token).
+
+### Changed
+
+- **Released alone on redb 4.7.2, redb.Route 4.7.2 and redb.Tsak 4.7.2.** The images sit on the Tsak 4.7.2 bases.
+  The redb-identity-app template still defaults to 4.7.2: set IDENTITY_VERSION=4.7.4 and build the web part with
+  --build-arg IDENTITY_IMAGE=ghcr.io/redbase-app/redb-identity-full:4.7.4.
+- **Two defaults of the images change.** Dynamic client registration is off: if you register clients through
+  `POST /connect/register`, turn it on with `EnableDynamicRegistration` in both `identity.core` and `identity.http` and set
+  `DynamicRegistrationInitialAccessToken`. A JAR `request_uri` is fetched only over https and not from private network
+  addresses: for a client that hosts request objects on such an address, set `Identity:Jar:RequestUriAllowPrivateNetworkTargets`
+  and `Identity:Jar:RequestUriRequireHttps` in `identity.core` back. Upgrade: [UPGRADING.md](../UPGRADING.md#image-defaults-from-474).
+
+## [4.7.3] — 2026-11-14
+
+### Changed
+
+- **Released alone on redb 4.7.2, redb.Route 4.7.2 and redb.Tsak 4.7.2.** The images sit on the Tsak 4.7.2 bases.
+  The redb-identity-app template still defaults to 4.7.2: set IDENTITY_VERSION=4.7.3 and build the web part with
+  --build-arg IDENTITY_IMAGE=ghcr.io/redbase-app/redb-identity-full:4.7.3.
+
+### Fixed
+
+- **On PostgreSQL, the admin password reset and the admin password change work again.** With the default
+  max_prepared_transactions = 0 they were rolled back and the caller got 400 "Id is required". The password
+  history is now read and written on the route's own connection. Packages: `redb.Identity.Core`.
+
+## [4.7.2] — 2026-11-13
+
+### Changed
+
+- **Built on redb 4.7.2, redb.Route 4.7.2 and redb.Tsak 4.7.2.** The images and archives take the SQLite fix of redb 4.7.2:
+  a save repeated after a rolled-back transaction no longer overwrites another object. redb.Identity itself has no change.
+
+## [4.7.1] — 2026-11-11
+
+### Security
+
+- **System.Formats.Cbor is pinned to the patched 9.0.24.** The WebAuthn dependency brought in 9.0.0, which is affected by
+  CVE-2026-118747 (denial of service while parsing CBOR). The packages now name the patched version; the server
+  archives ship the .NET 10.0.15 runtime, which carries the ASP.NET Core fix for CVE-2026-114147. Packages: `redb.Identity.Core`.
+
+### Changed
+
+- **Built on redb 4.7.1, redb.Route 4.7.1 and redb.Tsak 4.7.1.** The images and archives take the fixes of those
+  releases, among them the SQL Server module version that made a start without schema rights fail.
+
+### Fixed
+
+- **On PostgreSQL the loser of a concurrent create is answered 409, not 500.** When two calls created the same
+  record at once (the bootstrap administrator's client, a federation provider), the second one hit the unique key
+  and was told `server_error`. It now gets `409 duplicate`, as on SQL Server and SQLite. Nothing was written twice. Packages: `redb.Identity.Core`.
+
+## [4.7.0] — 2026-11-06
+
+### Changed
+
+- **Built on redb 4.7.0, redb.Route 4.7.0 and redb.Tsak 4.7.0.** The images and archives take the additions of those
+  releases; redb.Identity itself has no change. Nothing to do on your side.
+
+### Deprecated
+
+- **.NET 8 and .NET 9 targets end with 4.7.** Microsoft's support for both ends on 10 November 2026, so 4.7.0 is the
+  last release whose packages target them; from 4.8.0 the packages target .NET 10 and later. The images already run on
+  .NET 10 and do not change. Fixes on the 4.7.x line are still built for .NET 8, 9 and 10 while those lines can be built
+  without known vulnerabilities. Move projects that reference the packages to .NET 10 before taking 4.8.

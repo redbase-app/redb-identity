@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Sessions;
 using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -58,8 +59,8 @@ public class SessionCleanupTests
         var exchange = new TestExchange();
         await processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedSessions).Should().Be(2);
+        var body = exchange.Out!.Body.Should().BeOfType<SessionPruneResult>().Subject;
+        body.PrunedSessions.Should().Be(2);
         exchange.Properties["identity-event-type"].Should().Be("SessionsPruned");
         // The mark is written by the CALLER's service so it joins whatever transaction the
         // caller is in. IBackgroundDeletionService.DeleteAsync would mark on a second
@@ -91,8 +92,8 @@ public class SessionCleanupTests
         var exchange = new TestExchange();
         await processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedSessions).Should().Be(2);
+        var body = exchange.Out!.Body.Should().BeOfType<SessionPruneResult>().Subject;
+        body.PrunedSessions.Should().Be(2);
         await _redb.Received(1).SoftDeleteAsync(
             Arg.Is<IEnumerable<long>>(ids => ids.Count() == 2 && ids.Contains(10L) && ids.Contains(11L)),
             Arg.Any<IRedbUser>(), Arg.Any<long?>(), Arg.Any<CancellationToken>());
@@ -115,8 +116,8 @@ public class SessionCleanupTests
         var exchange = new TestExchange();
         await processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedSessions).Should().Be(0);
+        var body = exchange.Out!.Body.Should().BeOfType<SessionPruneResult>().Subject;
+        body.PrunedSessions.Should().Be(0);
         // Assert on the path that actually marks. The background service is no longer called
         // at all, so an assertion only on it would hold even if a session HAD been deleted.
         await _redb.DidNotReceive().SoftDeleteAsync(
@@ -132,7 +133,7 @@ public class SessionCleanupTests
         var exchange = new TestExchange();
         await processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedSessions).Should().Be(0);
+        var body = exchange.Out!.Body.Should().BeOfType<SessionPruneResult>().Subject;
+        body.PrunedSessions.Should().Be(0);
     }
 }

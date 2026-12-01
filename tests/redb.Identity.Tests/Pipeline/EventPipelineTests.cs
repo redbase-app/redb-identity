@@ -108,6 +108,8 @@ public class EventPipelineTests
     [Fact]
     public async Task DeleteApp_WireTap_DispatchesClientDeletedEvent()
     {
+        // The delete looks the record up first; it exists and is of this resource.
+        _fixture.Redb.LoadAsync<ApplicationProps>(300).Returns(new RedbObject<ApplicationProps>(new ApplicationProps()) { id = 300 });
         _fixture.Redb.DeleteAsync(300).Returns(true);
         // The delete revokes the client's tokens first; this client has none.
         MockRedbQuery.Setup(_fixture.Redb, new List<RedbObject<TokenProps>>());

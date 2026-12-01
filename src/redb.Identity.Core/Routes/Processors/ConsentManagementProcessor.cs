@@ -1,4 +1,5 @@
 using redb.Identity.Contracts.Consents;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
 using redb.Route.RedbCore.Extensions;
@@ -41,7 +42,7 @@ internal sealed class ConsentManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -68,7 +69,7 @@ internal sealed class ConsentManagementProcessor : IProcessor
             ?? throw new InvalidOperationException("applicationId is required");
         var revoked = await consent.RevokeAsync(userId, appId, ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, revoked };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ConsentRevoked;
         exchange.Properties["identity-event-data"] = new { UserId = userId, ApplicationId = appId };
     }
@@ -78,7 +79,7 @@ internal sealed class ConsentManagementProcessor : IProcessor
         var userId = IdentityProcessorHelpers.ExtractRequiredLong(exchange, "userId");
         var revoked = await consent.RevokeAllAsync(userId, ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, revoked };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.AllConsentsRevoked;
         exchange.Properties["identity-event-data"] = new { UserId = userId };
     }

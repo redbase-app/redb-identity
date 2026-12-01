@@ -41,6 +41,15 @@ public sealed class ClientKeysOptions
     public int MaxDocumentBytes { get; set; } = 512 * 1024;
 
     /// <summary>
+    /// Most <c>jwks_uri</c> addresses whose key sets are kept at once. With open dynamic registration every new
+    /// client can name its own address, so the cache is bounded: over the limit, entries whose cache lifetime has
+    /// passed go first, then the least recently used; an entry with a fetch in flight stays. A dropped address is
+    /// fetched again the next time it is needed. Worst-case memory is this times <see cref="MaxDocumentBytes"/>.
+    /// Default: 256.
+    /// </summary>
+    public int MaxCachedKeySets { get; set; } = 256;
+
+    /// <summary>
     /// Require <c>https</c> for <c>jwks_uri</c>. Default: true.
     /// <b>Only</b> set to false for local development against a plain-HTTP test client —
     /// over HTTP the key set can be swapped in transit, which defeats the signature check

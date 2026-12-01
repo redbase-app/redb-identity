@@ -47,15 +47,16 @@
     <ProjectReference Include="..\redb.Identity.Ldap\redb.Identity.Ldap.csproj" />
 
     <!--
-      Tsak host SPI references — must NOT be carried into the .tpkg (the host
-      already provides redb.Tsak.Core.dll and redb.Route.* in its own Default
-      ALC).
+      Tsak host SPI and redb.Route: normal dependencies, so a host that embeds Identity from
+      NuGet gets them at run time (this package is the entry point of such a host). Under Tsak
+      the worker provides redb.Tsak.Core and redb.Route.* in its Default ALC, and the .tpkg
+      carries no second copy because scripts/pack-tpkg.ps1 leaves out, by name, every assembly
+      the worker provides.
     -->
     <PackageReference Include="redb.Tsak.Core" />
     <PackageReference Include="redb.Route" />
     <PackageReference Include="redb.Route.Core" />
-    <!-- W1: outbound HTTP transport for webhook delivery via redb.Route. The
-         host (Tsak.Worker) already ships redb.Route.Http; compile-time only. -->
+    <!-- W1: outbound HTTP transport for webhook delivery via redb.Route. -->
     <PackageReference Include="redb.Route.Http" />
   </ItemGroup>
 

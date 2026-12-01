@@ -71,6 +71,37 @@ public sealed class IdentityMetrics : IDisposable
             "identity.audit.write_failures",
             unit: "{failure}",
             description: "Audit events whose row could not be written to identity_audit_log; the event itself went on. Tag: event_type.");
+
+        DeliveryAttempts = _meter.CreateCounter<long>(
+            "identity.delivery.attempts",
+            unit: "{attempt}",
+            description: "Outbox delivery attempts and their outcome. Tags: kind (webhook, audit), result (delivered, retry, failed, cancelled).");
+
+        DeliveryEnqueueFailures = _meter.CreateCounter<long>(
+            "identity.delivery.enqueue_failures",
+            unit: "{failure}",
+            description: "Events whose outbox rows could not be written; their deliveries are lost, the audit row is written. Tags: event_type, kind.");
+    }
+
+    private int _backlogObserved;
+
+    /// <summary>
+    /// Publishes the outbox backlog as the gauges <c>identity.delivery.pending</c> and
+    /// <c>identity.delivery.oldest_pending_age</c>; the first call wins, later ones do nothing.
+    /// </summary>
+    public void ObserveDeliveryBacklog(Events.DeliveryBacklog backlog)
+    {
+        if (Interlocked.Exchange(ref _backlogObserved, 1) != 0) return;
+        _meter.CreateObservableGauge(
+            "identity.delivery.pending",
+            () => backlog.Current?.Pending ?? 0L,
+            unit: "{row}",
+            description: "Outbox rows not yet delivered, failed or cancelled (webhooks and audit targets).");
+        _meter.CreateObservableGauge(
+            "identity.delivery.oldest_pending_age",
+            () => backlog.Current?.OldestSeconds ?? 0d,
+            unit: "s",
+            description: "Age of the oldest undelivered outbox row; it grows while the worker is down or a destination fails.");
     }
 
     public Counter<long> LoginAttempts { get; }
@@ -83,6 +114,8 @@ public sealed class IdentityMetrics : IDisposable
     public Histogram<double> PasswordVerifyDuration { get; }
     public Counter<long> UniqueViolations { get; }
     public Counter<long> AuditWriteFailures { get; }
+    public Counter<long> DeliveryAttempts { get; }
+    public Counter<long> DeliveryEnqueueFailures { get; }
 
     public void Dispose() => _meter.Dispose();
 }

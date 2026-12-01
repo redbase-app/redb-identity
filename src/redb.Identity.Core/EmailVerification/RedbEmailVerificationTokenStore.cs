@@ -54,7 +54,7 @@ public sealed class RedbEmailVerificationTokenStore : IEmailVerificationTokenSto
         var token = GenerateToken();
         var now = _timeProvider.GetUtcNow();
         var expires = now + ttl;
-        var hash = ComputePepperedSha256Hex(token);
+        var hash = RecoveryCodePepperProvider.PepperedSha256Hex(_pepperProvider.Pepper, token);
 
         await using var scope = _scopeFactory.CreateAsyncScope();
         var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
@@ -65,6 +65,7 @@ public sealed class RedbEmailVerificationTokenStore : IEmailVerificationTokenSto
             UserId = userId,
             Email = email.Trim().ToLowerInvariant(),
             TokenHash = hash,
+            PepperId = _pepperProvider.PepperId,
             IssuedAt = now,
             ExpiresAt = expires,
             Consumed = false,
@@ -119,10 +120,10 @@ public sealed class RedbEmailVerificationTokenStore : IEmailVerificationTokenSto
             return new EmailVerificationVerifyResult(false, 0, string.Empty, "expired");
         }
 
-        var candidate = ComputePepperedSha256Hex(token.Trim());
-        var ok = CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(candidate),
-            Encoding.ASCII.GetBytes(p.TokenHash));
+        if (_pepperProvider.PeppersFor(p.PepperId).Count == 0)
+            _logger.LogWarning("The token was hashed with pepper {PepperId}, which is no longer configured.", p.PepperId);
+
+        var ok = _pepperProvider.MatchesTokenHash(token.Trim(), p.TokenHash, p.PepperId);
 
         p.Attempts++;
         if (ok)
@@ -151,19 +152,6 @@ public sealed class RedbEmailVerificationTokenStore : IEmailVerificationTokenSto
         Span<byte> buf = stackalloc byte[32];
         RandomNumberGenerator.Fill(buf);
         return Base64UrlEncode(buf);
-    }
-
-    private string ComputePepperedSha256Hex(string token)
-    {
-        var pepper = _pepperProvider.Pepper;
-        var tokenBytes = Encoding.UTF8.GetBytes(token);
-        var input = new byte[pepper.Length + tokenBytes.Length];
-        Buffer.BlockCopy(pepper, 0, input, 0, pepper.Length);
-        Buffer.BlockCopy(tokenBytes, 0, input, pepper.Length, tokenBytes.Length);
-        var bytes = SHA256.HashData(input);
-        var sb = new StringBuilder(bytes.Length * 2);
-        foreach (var b in bytes) sb.Append(b.ToString("x2"));
-        return sb.ToString();
     }
 
     private static string Base64UrlEncode(ReadOnlySpan<byte> bytes)

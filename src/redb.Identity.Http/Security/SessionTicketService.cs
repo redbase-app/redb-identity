@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Http.Security;
 
@@ -76,7 +77,7 @@ public sealed class SessionTicketService
 
         try
         {
-            var payload = _reauthProtector.Unprotect(Convert.FromBase64String(marker));
+            var payload = _reauthProtector.Unprotect(Base64Canonical.Decode(marker));
             if (payload.Length < 16)
                 return null;
 
@@ -125,7 +126,7 @@ public sealed class SessionTicketService
 
         try
         {
-            var payload = _consentProtector.Unprotect(Convert.FromBase64String(ticket));
+            var payload = _consentProtector.Unprotect(Base64Canonical.Decode(ticket));
             var decoded = System.Text.Json.JsonSerializer.Deserialize<ConsentTicket>(payload);
             if (decoded is null)
                 return null;
@@ -172,7 +173,7 @@ public sealed class SessionTicketService
 
         try
         {
-            var encrypted = Convert.FromBase64String(ticket);
+            var encrypted = Base64Canonical.Decode(ticket);
             var payload = _protector.Unprotect(encrypted);
 
             if (payload.Length < 17)

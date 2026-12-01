@@ -52,6 +52,13 @@ public abstract class ScimControllerBase : IdentityControllerBase
         var httpMethod = Exchange.In.GetHeader<string>("redbHttp.Method");
         if (!string.IsNullOrEmpty(httpMethod))
             msg.Headers["redbHttp.Method"] = httpMethod;
+        // The caller's address and User-Agent for the audit row (the transport's address, not the caller's claim).
+        var remote = Exchange.In.GetHeader<string>("redbHttp.RemoteAddress");
+        if (!string.IsNullOrEmpty(remote))
+            msg.Headers["redbHttp.RemoteAddress"] = remote;
+        var userAgent = Exchange.In.GetHeader<string>("User-Agent");
+        if (!string.IsNullOrEmpty(userAgent))
+            msg.Headers["User-Agent"] = userAgent;
 
         // CreateChild gives the inner exchange its own fresh DI scope inherited from the
         // outer HTTP exchange's scope factory. Without this the inner Exchange has a null

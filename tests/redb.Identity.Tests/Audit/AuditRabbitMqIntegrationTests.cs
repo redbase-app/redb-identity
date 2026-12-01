@@ -123,6 +123,8 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
         _ctx = new RouteContext(_sp, "audit-rabbitmq-test");
         _ctx.AddComponent(new RabbitMQComponent());
 
+        // The audit targets are sent through the delivery outbox; its table comes from this listener.
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
         _ctx.AddRoutes(new IdentityCoreRouteBuilder(
             _sp,
             Options.Create(identityOptions),
@@ -164,6 +166,19 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
         return messages.EnumerateArray().ToList();
     }
 
+    /// <summary>Reads (and takes) the queue until it gave at least <paramref name="atLeast"/> messages or 20 s passed.</summary>
+    private async Task<List<JsonElement>> CollectQueueMessagesAsync(int atLeast)
+    {
+        var collected = new List<JsonElement>();
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (collected.Count < atLeast && DateTime.UtcNow < deadline)
+        {
+            collected.AddRange(await GetQueueMessages());
+            if (collected.Count < atLeast) await Task.Delay(200);
+        }
+        return collected;
+    }
+
     [Fact]
     public async Task DirectEventSend_PublishesToQueue()
     {
@@ -181,9 +196,7 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull("Events route should not throw: {0}", exchange.Exception?.ToString());
 
-        await Task.Delay(500); // RabbitMQ publish is async
-
-        var messages = await GetQueueMessages();
+        var messages = await CollectQueueMessagesAsync(1); // the delivery worker sends the event (it polls every 2 s)
         messages.Should().HaveCountGreaterThanOrEqualTo(1);
 
         // Decode payload — it's base64 or raw string
@@ -214,9 +227,7 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
             exchange.Exception.Should().BeNull();
         }
 
-        await Task.Delay(500);
-
-        var messages = await GetQueueMessages();
+        var messages = await CollectQueueMessagesAsync(3);
         messages.Should().HaveCount(3);
     }
 
@@ -240,9 +251,7 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull();
 
-        await Task.Delay(500);
-
-        var messages = await GetQueueMessages();
+        var messages = await CollectQueueMessagesAsync(1);
         messages.Should().HaveCountGreaterThanOrEqualTo(1);
 
         var payload = messages[0].GetProperty("payload").GetString()!;

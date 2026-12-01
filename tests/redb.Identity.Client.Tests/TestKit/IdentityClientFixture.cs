@@ -15,12 +15,41 @@ internal sealed class IdentityClientFixture
     public FakeHttpMessageHandler Handler { get; }
     public IdentityClient Client { get; }
 
+    /// <summary>The issuer; its discovery document names the protocol endpoints on the same host as the API.</summary>
+    public const string Authority = "https://identity.test/";
+
     public IdentityClientFixture(Func<HttpRequestMessage, HttpResponseMessage> responder)
     {
         Handler = new FakeHttpMessageHandler(req => Task.FromResult(responder(req)));
-        var http = new HttpClient(Handler) { BaseAddress = new Uri("https://identity.test/") };
-        var opts = Options.Create(new IdentityClientOptions { BaseUrl = new Uri("https://identity.test/") });
+        var http = new HttpClient(new DiscoveryAnswer(Handler)) { BaseAddress = new Uri("https://identity.test/") };
+        var opts = Options.Create(new IdentityClientOptions
+        {
+            BaseUrl = new Uri("https://identity.test/"),
+            Authority = new Uri(Authority),
+        });
         Client = new IdentityClient(http, opts);
+    }
+
+    /// <summary>
+    /// Answers the discovery document itself and hands every other request to <see cref="Handler"/>, so the endpoint
+    /// tests see only the requests they make.
+    /// </summary>
+    private sealed class DiscoveryAnswer(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.ToString() != $"{Authority}.well-known/openid-configuration")
+                return base.SendAsync(request, ct);
+
+            return Task.FromResult(FakeHttpMessageHandler.BuildResponse(HttpStatusCode.OK, $$"""
+                {"issuer":"{{Authority}}",
+                 "token_endpoint":"{{Authority}}connect/token",
+                 "introspection_endpoint":"{{Authority}}connect/introspect",
+                 "revocation_endpoint":"{{Authority}}connect/revocation",
+                 "userinfo_endpoint":"{{Authority}}connect/userinfo",
+                 "jwks_uri":"{{Authority}}.well-known/jwks"}
+                """));
+        }
     }
 
     public IdentityClientFixture(HttpStatusCode status, string? body = null, string mediaType = "application/json")

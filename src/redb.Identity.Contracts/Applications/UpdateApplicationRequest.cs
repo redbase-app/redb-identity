@@ -125,6 +125,14 @@ public sealed class UpdateApplicationRequest
     /// A.6: RFC 9101 — JWT signing alg for the request object. Empty string clears,
     /// null leaves unchanged. Advisory until JAR enforcement handler ships.
     /// </summary>
+    /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2 <c>request_uris</c>: the addresses this client may pass as JAR
+    /// <c>request_uri</c>, matched exactly (whole value, fragment included). Empty array clears, null leaves unchanged.
+    /// With <c>Jar.RequireRequestUriRegistration</c> (default) a client without values cannot use <c>request_uri</c>.
+    /// </summary>
+    [JsonPropertyName("requestUris")]
+    public string[]? RequestUris { get; set; }
+
     [JsonPropertyName("requestObjectSigningAlg")]
     public string? RequestObjectSigningAlg { get; set; }
 

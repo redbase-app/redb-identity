@@ -58,7 +58,7 @@ internal sealed class IdempotencyRecordCleanupProcessor : IProcessor
                 .ConfigureAwait(false);
 
             exchange.Out ??= new Message();
-            exchange.Out.Body = new { dryRun = true, wouldPruneIdempotencyRecords = expired, threshold = now };
+            exchange.Out.Body = new IdempotencyRecordPrunePreview { WouldPruneIdempotencyRecords = expired, Threshold = now };
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.IdempotencyRecordsPrunePreviewed;
             exchange.Properties["identity-event-data"] = new { Count = expired, Threshold = now };
             return;
@@ -82,7 +82,7 @@ internal sealed class IdempotencyRecordCleanupProcessor : IProcessor
         }
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { prunedIdempotencyRecords = pruned };
+        exchange.Out.Body = new IdempotencyRecordPruneResult { PrunedIdempotencyRecords = pruned };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.IdempotencyRecordsPruned;
         exchange.Properties["identity-event-data"] = new { Count = pruned, Threshold = now };
     }

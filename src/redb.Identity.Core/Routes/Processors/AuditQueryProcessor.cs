@@ -134,7 +134,7 @@ internal sealed class AuditQueryProcessor : IProcessor
             : $"LIMIT @p{args.Count} OFFSET @p{args.Count + 1}";                       // PG / SQLite
         var rowsSql = $"""
             SELECT event_id, event_type, category, "timestamp", user_id, login,
-                   client_id, ip_address, user_agent, details
+                   client_id, ip_address, user_agent, details, actor_subject
               FROM identity_audit_log
               {whereSql}
              ORDER BY "timestamp" DESC
@@ -154,6 +154,7 @@ internal sealed class AuditQueryProcessor : IProcessor
             UserId = r.UserId?.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Login = r.Login,
             ClientId = r.ClientId,
+            ActorSubject = r.ActorSubject,
             IpAddress = r.IpAddress,
             UserAgent = r.UserAgent,
             Details = AuditRelationalSinkProcessor.TryDeserializeDetails(r.Details)
@@ -193,6 +194,7 @@ internal sealed class AuditQueryProcessor : IProcessor
         [JsonPropertyName("ip_address")]   public string? IpAddress { get; set; }
         [JsonPropertyName("user_agent")]   public string? UserAgent { get; set; }
         [JsonPropertyName("details")]      public string? Details { get; set; }
+        [JsonPropertyName("actor_subject")] public string? ActorSubject { get; set; }
     }
 
     private static string NormalizeEventId(object? v) => v switch

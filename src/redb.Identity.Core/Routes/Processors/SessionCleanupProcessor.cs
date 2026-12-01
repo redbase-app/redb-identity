@@ -8,6 +8,7 @@ using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Sessions;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -95,7 +96,7 @@ internal sealed class SessionCleanupProcessor : IProcessor
         }
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { prunedSessions = revokedIds.Count, expiredActiveSessions = expiredActive };
+        exchange.Out.Body = new SessionPruneResult { PrunedSessions = revokedIds.Count, ExpiredActiveSessions = expiredActive };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.SessionsPruned;
         exchange.Properties["identity-event-data"] = new

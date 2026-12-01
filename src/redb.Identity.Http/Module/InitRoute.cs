@@ -61,37 +61,19 @@ public static class InitRoute
             context.AddComponent(new HttpsComponent { ServerManager = new SharedHttpServerManager(HostingOptionsFrom(context)) });
         }
 
-        // Two boot paths (mirrors Core's InitRoute):
-        //   1. Test fixtures / programmatic embedding — host pre-registers
-        //      IdentityTransportOptions + SessionTicketService on the root container.
-        //      Detected by the presence of an IConfigureOptions<IdentityTransportOptions>
-        //      registration on the host SP.
-        //   2. Tsak.Worker .tpkg loading — host root has no Identity-Http knowledge.
-        //      IdentityHttpConfigBinder reads "IdentityTransport" from the merged
-        //      Tsak context configuration and IdentityHttpModuleHost builds a child
-        //      ServiceProvider that owns all HTTP-facade services.
+        // One boot path, in a Tsak worker and in a host of its own alike: IdentityHttpConfigBinder reads
+        // "IdentityTransport" from the context's configuration and IdentityHttpModuleHost builds a child
+        // ServiceProvider that owns all HTTP-facade services.
         var hostSp = context.GetServiceProvider()
                      ?? throw new InvalidOperationException(
                          "IServiceProvider not available on IRouteContext. " +
                          "Ensure the Identity HTTP module is loaded after DI is configured.");
 
-        var hostHasHttp = hostSp
-            .GetServices<IConfigureOptions<redb.Identity.Http.IdentityTransportOptions>>()
-            .Any();
-        IServiceProvider httpSp;
-
-        if (hostHasHttp)
-        {
-            httpSp = hostSp;
-        }
-        else
-        {
-            var bound = IdentityHttpConfigBinder.Bind(context);
-            var childSp = IdentityHttpModuleHost.Build(context, bound);
-            // Ensure the child container outlives the routes but dies with the context.
-            context.AddLifecycleListener(new HttpChildHostDisposeListener(childSp));
-            httpSp = childSp;
-        }
+        var bound = IdentityHttpConfigBinder.Bind(context);
+        var childSp = IdentityHttpModuleHost.Build(context, bound);
+        // Ensure the child container outlives the routes but dies with the context.
+        context.AddLifecycleListener(new HttpChildHostDisposeListener(childSp));
+        IServiceProvider httpSp = childSp;
 
         // Seed the DataProtection key-ring snapshot BEFORE the HTTP facade serves the
         // first request. Without this, the very first session-cookie Unprotect would

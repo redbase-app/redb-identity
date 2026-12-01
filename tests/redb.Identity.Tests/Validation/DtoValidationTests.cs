@@ -22,7 +22,7 @@ public class DtoValidationTests
     {
         var problem = RequestValidator.Validate(null);
         Assert.NotNull(problem);
-        var error = problem!.GetType().GetProperty("error")?.GetValue(problem) as string;
+        var error = Assert.IsType<ValidationErrorResponse>(problem).Error;
         Assert.Equal("validation_error", error);
     }
 

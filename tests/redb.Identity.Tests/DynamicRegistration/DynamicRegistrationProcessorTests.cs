@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -746,104 +747,191 @@ public class DynamicRegistrationProcessorTests
             "query-like fragments of the client_id must not leak into the URL unescaped");
     }
 
-    // ── back-channel logout address check (off by default on 4.7.x, strict when the operator sets the options) ──
+    // ── request_uris (OIDC DCR §2) ──
 
-    [Theory]
-    [InlineData("https://127.0.0.1/bc-logout")]
-    [InlineData("https://169.254.169.254/bc-logout")]
-    [InlineData("http://203.0.113.10/bc-logout")]
-    public async Task Register_BackchannelLogoutUri_TheGuardRefuses_IsInvalidClientMetadata_WhenTheCheckIsOn(string uri)
+    [Fact]
+    public async Task Register_RequestUris_AreStoredAndEchoed()
     {
         SetupManager();
-        var strict = new RedbIdentityOptions
-        {
-            DynamicRegistrationInitialAccessToken = _opts.DynamicRegistrationInitialAccessToken,
-            DynamicRegistrationAllowedGrantTypes = _opts.DynamicRegistrationAllowedGrantTypes,
-        };
-        strict.BackchannelLogout.RequireHttps = true;
-        strict.BackchannelLogout.AllowPrivateNetworkTargets = false;
         var exchange = CreateExchange(new DynamicRegistrationRequest
         {
             RedirectUris = ["https://app.example.com/callback"],
-            BackchannelLogoutUri = uri,
+            RequestUris = ["https://app.example.com/ro.jwt#hash", "https://app.example.com/ro.jwt#hash"],
         });
 
-        await CreateProcessor(strict).Process(exchange);
+        await CreateProcessor().Process(exchange);
+
+        var body = exchange.Out!.Body as IDictionary<string, object?>;
+        body!["request_uris"]!.ToString().Should().Contain("https://app.example.com/ro.jwt#hash");
+        await _manager.Received().CreateAsync(
+            Arg.Is<object>(o => ((RedbObject<ApplicationProps>)o).Props.RequestUris!.SequenceEqual(new[] { "https://app.example.com/ro.jwt#hash" })),
+            Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("/relative/ro.jwt")]
+    [InlineData("ftp://app.example.com/ro.jwt")]
+    [InlineData("https://user:pw@app.example.com/ro.jwt")]
+    [InlineData("https://app.example.com/*.jwt")]
+    public async Task Register_InvalidRequestUri_IsRefusedAsInvalidClientMetadata(string requestUri)
+    {
+        SetupManager();
+        var exchange = CreateExchange(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            RequestUris = [requestUri],
+        });
+
+        await CreateProcessor().Process(exchange);
 
         var body = exchange.Out!.Body as IDictionary<string, object?>;
         body!["error"]!.ToString().Should().Be("invalid_client_metadata");
     }
 
-    [Fact]
-    public async Task Register_BackchannelLogoutUri_OnAPrivateAddress_IsAccepted_WithTheDefaults()
+    // ── keys and request_object_signing_alg: stored, and answered from storage ──
+
+    private const string OneKeyJwks = """
+        {"keys":[{"kty":"RSA","use":"sig","kid":"k1","alg":"RS256",
+        "n":"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
+        "e":"AQAB"}]}
+        """;
+
+    private RedbIdentityOptions LoopbackKeys()
     {
-        SetupManager();
-        var exchange = CreateExchange(new DynamicRegistrationRequest
+        var o = new RedbIdentityOptions
         {
-            RedirectUris = ["https://app.example.com/callback"],
-            BackchannelLogoutUri = "http://rp.internal:8080/bc-logout",
-        });
-
-        await CreateProcessor().Process(exchange);
-
-        var body = exchange.Out!.Body as IDictionary<string, object?>;
-        body!.ContainsKey("error").Should().BeFalse("on 4.7.x the check is off until the operator turns it on");
+            DynamicRegistrationInitialAccessToken = _opts.DynamicRegistrationInitialAccessToken,
+            DynamicRegistrationAllowedGrantTypes = _opts.DynamicRegistrationAllowedGrantTypes,
+        };
+        o.ClientKeys.AllowPrivateNetworkTargets = true;
+        return o;
     }
 
-    // ── keys: the answer carries only what was stored ──
-
-    private const string OneKeyJwks =
-        """{"keys":[{"kty":"RSA","use":"sig","kid":"k1","alg":"RS256","n":"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw","e":"AQAB"}]}""";
-
-    private async Task<IDictionary<string, object?>> RegisterAsync(DynamicRegistrationRequest request)
+    private async Task<(IDictionary<string, object?> Body, RedbObject<ApplicationProps>? Stored)> Register(
+        DynamicRegistrationRequest request, RedbIdentityOptions? options = null)
     {
         SetupManager();
+        RedbObject<ApplicationProps>? stored = null;
+        _manager.CreateAsync(Arg.Do<object>(o => stored = (RedbObject<ApplicationProps>)o), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+        _manager.CreateAsync(Arg.Do<object>(o => stored = (RedbObject<ApplicationProps>)o), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
         var exchange = CreateExchange(request);
-        await CreateProcessor().Process(exchange);
-        var body = (IDictionary<string, object?>)exchange.Out!.Body!;
-        body.ContainsKey("error").Should().BeFalse(body.TryGetValue("error_description", out var d) ? d?.ToString() : null);
-        return body;
+        await CreateProcessor(options).Process(exchange);
+        return ((IDictionary<string, object?>)exchange.Out!.Body!, stored);
     }
 
     [Fact]
-    public async Task Register_JwksUri_IsNotAnswered_SinceItIsNotStored()
+    public async Task Register_PrivateKeyJwt_WithJwksUri_StoresAndAnswersTheAddress()
     {
-        var body = await RegisterAsync(new DynamicRegistrationRequest
-        {
-            RedirectUris = ["https://app.example.com/callback"],
-            JsonWebKeySetUri = "https://keys.example.com/jwks",
-        });
-
-        body.ContainsKey("jwks_uri").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task Register_SecretClient_WithJwks_DoesNotAnswerTheSet_SinceItIsNotStored()
-    {
-        var body = await RegisterAsync(new DynamicRegistrationRequest
-        {
-            RedirectUris = ["https://app.example.com/callback"],
-            JsonWebKeySet = System.Text.Json.JsonDocument.Parse(OneKeyJwks).RootElement,
-        });
-
-        await _manager.Received().PopulateAsync(Arg.Any<object>(),
-            Arg.Is<OpenIddictApplicationDescriptor>(d => d.JsonWebKeySet == null), Arg.Any<CancellationToken>());
-        body.ContainsKey("jwks").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task Register_PrivateKeyJwt_WithJwks_StoresAndAnswersTheSet()
-    {
-        var body = await RegisterAsync(new DynamicRegistrationRequest
+        var (body, stored) = await Register(new DynamicRegistrationRequest
         {
             RedirectUris = ["https://app.example.com/callback"],
             TokenEndpointAuthMethod = "private_key_jwt",
-            JsonWebKeySet = System.Text.Json.JsonDocument.Parse(OneKeyJwks).RootElement,
+            JsonWebKeySetUri = "https://127.0.0.1/jwks",
+        }, LoopbackKeys());
+
+        body.ContainsKey("error").Should().BeFalse(body.TryGetValue("error_description", out var d) ? d?.ToString() : null);
+        stored!.Props.JwksUri.Should().Be("https://127.0.0.1/jwks");
+        body["jwks_uri"]!.ToString().Should().Be("https://127.0.0.1/jwks");
+    }
+
+    [Fact]
+    public async Task Register_SecretClient_WithJwks_StoresIt_ForRequestObjects()
+    {
+        var (body, stored) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            JsonWebKeySet = JsonDocument.Parse(OneKeyJwks).RootElement,
         });
 
+        body.ContainsKey("error").Should().BeFalse();
         await _manager.Received().PopulateAsync(Arg.Any<object>(),
             Arg.Is<OpenIddictApplicationDescriptor>(d => d.JsonWebKeySet != null && d.JsonWebKeySet.Keys.Count == 1),
             Arg.Any<CancellationToken>());
-        body.ContainsKey("jwks").Should().BeTrue();
+        body.ContainsKey("jwks").Should().BeTrue("the inline set was stored, so it is answered");
+        stored.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Register_JwksAndJwksUri_Together_AreRefused()
+    {
+        var (body, _) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            TokenEndpointAuthMethod = "private_key_jwt",
+            JsonWebKeySet = JsonDocument.Parse(OneKeyJwks).RootElement,
+            JsonWebKeySetUri = "https://127.0.0.1/jwks",
+        }, LoopbackKeys());
+
+        body["error"]!.ToString().Should().Be("invalid_client_metadata");
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1/jwks")]         // not https
+    [InlineData("https://169.254.169.254/jwks")]  // link-local, refused by the guard
+    public async Task Register_JwksUri_TheKeyFetchWouldRefuse_IsRefusedAtRegistration(string uri)
+    {
+        var (body, stored) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            TokenEndpointAuthMethod = "private_key_jwt",
+            JsonWebKeySetUri = uri,
+        });
+
+        body["error"]!.ToString().Should().Be("invalid_client_metadata");
+        stored.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Register_PrivateKeyJwt_WithoutKeys_IsRefused()
+    {
+        var (body, _) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            TokenEndpointAuthMethod = "private_key_jwt",
+        });
+
+        body["error"]!.ToString().Should().Be("invalid_client_metadata");
+    }
+
+    [Theory]
+    [InlineData("PS256", true)]
+    [InlineData("RS256", true)]
+    [InlineData("none", false)]
+    [InlineData("HS256", false)]
+    public async Task Register_RequestObjectSigningAlg_IsStoredWhenAllowed(string alg, bool accepted)
+    {
+        var (body, stored) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            RequestObjectSigningAlg = alg,
+        });
+
+        if (accepted)
+        {
+            stored!.Props.RequestObjectSigningAlg.Should().Be(alg);
+            body["request_object_signing_alg"]!.ToString().Should().Be(alg);
+        }
+        else
+        {
+            body["error"]!.ToString().Should().Be("invalid_client_metadata");
+        }
+    }
+
+    [Theory]
+    [InlineData("https://127.0.0.1/bc-logout")]
+    [InlineData("https://169.254.169.254/bc-logout")]
+    [InlineData("http://203.0.113.10/bc-logout")]
+    public async Task Register_BackchannelLogoutUri_TheGuardRefuses_IsInvalidClientMetadata(string uri)
+    {
+        var (body, stored) = await Register(new DynamicRegistrationRequest
+        {
+            RedirectUris = ["https://app.example.com/callback"],
+            BackchannelLogoutUri = uri,
+        });
+
+        body["error"]!.ToString().Should().Be("invalid_client_metadata");
+        stored.Should().BeNull();
     }
 }

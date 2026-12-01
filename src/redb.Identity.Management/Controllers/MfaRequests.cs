@@ -16,6 +16,10 @@ public class MfaConfirmRequest
 
     [Required(AllowEmptyStrings = false, ErrorMessage = "code is required.")]
     public string Code { get; set; } = "";
+
+    /// <summary>The setup token of the setup answer (<c>setup_token</c>); confirm applies the enrollment it carries.</summary>
+    [Required(AllowEmptyStrings = false, ErrorMessage = "setupToken is required.")]
+    public string SetupToken { get; set; } = "";
 }
 
 public class MfaUserIdRequest
@@ -49,4 +53,23 @@ public class MfaOtpConfirmRequest
 
     [Required(AllowEmptyStrings = false, ErrorMessage = "mfaState is required.")]
     public string MfaState { get; set; } = "";
+}
+
+/// <summary>
+/// Confirm e-mail setup: the code from the e-mail, the <c>MfaState</c> and the <c>SetupToken</c> that the
+/// e-mail setup call returned.
+/// </summary>
+public class MfaEmailConfirmRequest
+{
+    [Range(1, long.MaxValue, ErrorMessage = "userId must be a positive integer.")]
+    public long UserId { get; set; }
+
+    [Required(AllowEmptyStrings = false, ErrorMessage = "code is required.")]
+    public string Code { get; set; } = "";
+
+    [Required(AllowEmptyStrings = false, ErrorMessage = "mfaState is required.")]
+    public string MfaState { get; set; } = "";
+
+    [Required(AllowEmptyStrings = false, ErrorMessage = "setupToken is required.")]
+    public string SetupToken { get; set; } = "";
 }

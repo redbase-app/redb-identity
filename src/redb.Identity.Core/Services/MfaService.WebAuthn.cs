@@ -162,6 +162,7 @@ public sealed partial class MfaService
         {
             var (codes, hashedCodes) = GenerateRecoveryCodes();
             obj.Props.RecoveryCodes = hashedCodes;
+            obj.Props.RecoveryCodesPepperId = _pepperProvider.PepperId;
             plainCodes = codes;
         }
 

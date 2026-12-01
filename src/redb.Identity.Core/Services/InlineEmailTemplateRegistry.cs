@@ -154,5 +154,22 @@ public sealed class InlineEmailTemplateRegistry : IEmailTemplateRegistry
                     + "{confirmLink}\r\n\r\n"
                     + "If you did not request this change you can safely ignore this message.\r\n\r\n"
                     + "— redb.Identity"),
+
+            // ── mfa-code / en ──  (the one-time code of e-mail MFA: enrollment and sign-in)
+            [(IdentityEmailTemplates.MfaCode, "en")] = new(
+                Subject: "Your verification code",
+                HtmlBody:
+                    "<!DOCTYPE html><html><body style=\"font-family:Arial,sans-serif;color:#1f2937;\">"
+                    + "<p>Your verification code is:</p>"
+                    + "<p style=\"font-size:24px;font-weight:bold;letter-spacing:4px;\">{code}</p>"
+                    + "<p>It expires in {ttlMinutes} minutes and can be used only once.</p>"
+                    + "<p>If you did not ask for a code you can ignore this message.</p>"
+                    + "<p style=\"color:#6b7280;font-size:12px;margin-top:24px;\">redb.Identity</p>"
+                    + "</body></html>",
+                TextBody:
+                    "Your verification code is: {code}\r\n\r\n"
+                    + "It expires in {ttlMinutes} minutes and can be used only once.\r\n\r\n"
+                    + "If you did not ask for a code you can ignore this message.\r\n\r\n"
+                    + "— redb.Identity"),
         };
 }

@@ -5,6 +5,7 @@ using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -100,7 +101,7 @@ internal sealed class MePasswordProcessor : IProcessor
         var sessionsRevoked = await new SessionService(redb).LogoutAsync(coreUser.Id, ct);
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { success = true, sessionsRevoked };
+        exchange.Out.Body = new SuccessResponse { SessionsRevoked = sessionsRevoked };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.PasswordChanged;
         exchange.Properties["identity-event-data"] = new

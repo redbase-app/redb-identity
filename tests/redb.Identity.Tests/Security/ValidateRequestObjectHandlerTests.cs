@@ -68,8 +68,13 @@ public sealed class ValidateRequestObjectHandlerTests
         return new JsonWebTokenHandler().CreateToken(descriptor);
     }
 
-    private static RedbObject<ApplicationProps> Client(string? declaredAlg = null) =>
-        new(new ApplicationProps { ClientId = ClientId, RequestObjectSigningAlg = declaredAlg });
+    private static RedbObject<ApplicationProps> Client(string? declaredAlg = null, params string[] requestUris) =>
+        new(new ApplicationProps
+        {
+            ClientId = ClientId,
+            RequestObjectSigningAlg = declaredAlg,
+            RequestUris = requestUris.Length > 0 ? requestUris : null,
+        });
 
     private static ValidateAuthorizationRequestContext Context(string? requestObject, string? clientId = ClientId, string? requestUri = null)
     {
@@ -266,36 +271,7 @@ public sealed class ValidateRequestObjectHandlerTests
     {
         // Default JarOptions: RequestUriAllowPrivateNetworkTargets = false.
         var ctx = Context(requestObject: null, requestUri: "https://169.254.169.254/ro");
-        await Handler(application: Client(), keys: PublicKeyOf(_clientRsa)).HandleAsync(ctx);   // NoNetwork factory would throw if a fetch were attempted
-        ctx.IsRejected.Should().BeTrue();
-        ctx.Error.Should().Be("invalid_request_object");
-    }
-
-    /// <summary>
-    /// The values the images ship (Identity:Jar in identity.core: no private network targets, https only): a
-    /// request_uri over plain http or to a private address is refused before any socket opens.
-    /// </summary>
-    [Theory]
-    [InlineData("http://203.0.113.10/ro")]
-    [InlineData("https://10.0.0.5/ro")]
-    [InlineData("http://192.168.1.20/ro")]
-    public async Task Request_uri_is_refused_with_the_image_values(string requestUri)
-    {
-        var options = new RedbIdentityOptions { Issuer = new Uri(Issuer) };
-        options.Features.EnableJar = true;
-        options.Jar.RequestUriAllowPrivateNetworkTargets = false;
-        options.Jar.RequestUriRequireHttps = true;
-        var factory = Substitute.For<IHttpClientFactory>();
-        factory.CreateClient(Arg.Any<string>()).Returns(_ => throw new InvalidOperationException("no fetch expected"));
-        // A known client, so the refusal comes from the address rules and not from the client check.
-        var apps = Substitute.For<IOpenIddictApplicationManager>();
-        apps.FindByClientIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<object?>(Client()));
-        var handler = new ValidateRequestObjectHandler(apps,
-            Substitute.For<IClientKeyResolver>(), factory, Options.Create(options), NullLogger<ValidateRequestObjectHandler>.Instance);
-
-        var ctx = Context(requestObject: null, requestUri: requestUri);
-        await handler.HandleAsync(ctx);
-
+        await Handler(application: Client(null, "https://169.254.169.254/ro"), keys: PublicKeyOf(_clientRsa)).HandleAsync(ctx);   // NoNetwork factory would throw if a fetch were attempted
         ctx.IsRejected.Should().BeTrue();
         ctx.Error.Should().Be("invalid_request_object");
     }
@@ -352,7 +328,7 @@ public sealed class ValidateRequestObjectHandlerTests
 
         var apps = Substitute.For<IOpenIddictApplicationManager>();
         apps.FindByClientIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<object?>(Client()));
+            .Returns(new ValueTask<object?>(Client(null, "http://127.0.0.1:9/ro")));
         var resolver = Substitute.For<IClientKeyResolver>();
         resolver.GetSigningKeysAsync(Arg.Any<RedbObject<ApplicationProps>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyCollection<SecurityKey>>(PublicKeyOf(_clientRsa)));
@@ -369,6 +345,130 @@ public sealed class ValidateRequestObjectHandlerTests
 
         ctx.IsRejected.Should().BeFalse();
         ctx.Request.Scope.Should().Be("openid profile");
+    }
+
+    // ── registered request_uris (OIDC DCR §2) ────────────────────────────────
+
+    private async Task<(ValidateAuthorizationRequestContext Ctx, List<Uri> Fetched, ListLogger Log)> FetchWith(
+        string requestUri, bool requireRegistration, params string[] registered)
+    {
+        var fetched = new List<Uri>();
+        var jwt = SignRequestObject(_clientRsa);
+        var stub = new StubHandler(r =>
+        {
+            lock (fetched) fetched.Add(r.RequestUri!);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(jwt) };
+        });
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient(Arg.Any<string>()).Returns(_ => new System.Net.Http.HttpClient(stub));
+
+        var apps = Substitute.For<IOpenIddictApplicationManager>();
+        apps.FindByClientIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<object?>(Client(null, registered)));
+        var resolver = Substitute.For<IClientKeyResolver>();
+        resolver.GetSigningKeysAsync(Arg.Any<RedbObject<ApplicationProps>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyCollection<SecurityKey>>(PublicKeyOf(_clientRsa)));
+        var options = new RedbIdentityOptions { Issuer = new Uri(Issuer) };
+        options.Features.EnableJar = true;
+        options.Jar.RequestUriAllowPrivateNetworkTargets = true;
+        options.Jar.RequestUriRequireHttps = false;
+        options.Jar.RequireRequestUriRegistration = requireRegistration;
+
+        var log = new ListLogger();
+        var h = new ValidateRequestObjectHandler(apps, resolver, factory, Options.Create(options), log);
+        var ctx = Context(requestObject: null, requestUri: requestUri);
+        await h.HandleAsync(ctx);
+        return (ctx, fetched, log);
+    }
+
+    [Fact]
+    public void Registration_is_required_by_default()
+        => new JarOptions().RequireRequestUriRegistration.Should().BeTrue();
+
+    [Fact]
+    public async Task A_registered_request_uri_is_fetched()
+    {
+        var (ctx, fetched, _) = await FetchWith("http://127.0.0.1:9/ro?v=1", true, "http://127.0.0.1:9/other", "http://127.0.0.1:9/ro?v=1");
+        ctx.IsRejected.Should().BeFalse();
+        fetched.Should().ContainSingle().Which.ToString().Should().Be("http://127.0.0.1:9/ro?v=1");
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:9/ro/")]        // trailing slash
+    [InlineData("http://127.0.0.1:9/RO")]         // case
+    [InlineData("http://127.0.0.1:9/ro?v=2")]     // query
+    [InlineData("http://127.0.0.1:9/ro#abc")]     // a fragment the registered value has not
+    public async Task An_address_that_differs_in_any_character_is_refused_and_not_fetched(string sent)
+    {
+        var (ctx, fetched, _) = await FetchWith(sent, true, "http://127.0.0.1:9/ro");
+        ctx.IsRejected.Should().BeTrue();
+        ctx.Error.Should().Be(OpenIddictConstants.Errors.InvalidRequestUri);
+        fetched.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_registered_fragment_matches_only_itself_and_is_not_fetched()
+    {
+        const string registered = "http://127.0.0.1:9/ro#q9_hash-of-content";
+
+        var (same, fetched, _) = await FetchWith(registered, true, registered);
+        same.IsRejected.Should().BeFalse();
+        fetched.Should().ContainSingle();
+        fetched[0].Fragment.Should().BeEmpty("the fragment identifies the registered value, it is not fetched");
+        fetched[0].ToString().Should().NotContain("q9_hash-of-content");
+
+        foreach (var other in new[] { "http://127.0.0.1:9/ro", "http://127.0.0.1:9/ro#other", "http://127.0.0.1:9/ro#Q9_hash-of-content" })
+        {
+            var (ctx, none, _) = await FetchWith(other, true, registered);
+            ctx.IsRejected.Should().BeTrue(other);
+            ctx.Error.Should().Be(OpenIddictConstants.Errors.InvalidRequestUri);
+            none.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Without_registered_values_request_uri_is_refused_while_registration_is_required()
+    {
+        var (ctx, fetched, _) = await FetchWith("http://127.0.0.1:9/ro", true);
+        ctx.IsRejected.Should().BeTrue();
+        ctx.Error.Should().Be(OpenIddictConstants.Errors.InvalidRequestUri);
+        fetched.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task With_registration_off_an_unregistered_client_passes_with_a_warning_naming_only_the_client()
+    {
+        var (ctx, fetched, log) = await FetchWith("http://127.0.0.1:9/ro?secret=s3cr3t-value", false);
+        ctx.IsRejected.Should().BeFalse();
+        fetched.Should().ContainSingle();
+        var warning = log.Lines.Should().ContainSingle(l => l.Contains("without registered request_uris")).Subject;
+        warning.Should().Contain(ClientId).And.NotContain("127.0.0.1").And.NotContain("s3cr3t-value");
+    }
+
+    [Fact]
+    public async Task With_registration_off_a_client_with_registered_values_is_still_held_to_them()
+    {
+        var (ctx, fetched, _) = await FetchWith("http://127.0.0.1:9/elsewhere", false, "http://127.0.0.1:9/ro");
+        ctx.IsRejected.Should().BeTrue();
+        ctx.Error.Should().Be(OpenIddictConstants.Errors.InvalidRequestUri);
+        fetched.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_inline_request_object_needs_no_registered_request_uris()
+    {
+        var ctx = Context(SignRequestObject(_clientRsa));
+        await Handler(application: Client(), keys: PublicKeyOf(_clientRsa)).HandleAsync(ctx);
+        ctx.IsRejected.Should().BeFalse();
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger<ValidateRequestObjectHandler>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
     }
 
     private static string Base64Url(string s) =>

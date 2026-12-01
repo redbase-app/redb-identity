@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Models.Entities;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Core.Configuration;
 using redb.Identity.Core.Models;
 using redb.Route.Abstractions;
@@ -27,7 +28,9 @@ internal static class IdempotencyProperties
 ///   <item><description>If no <c>Idempotency-Key</c> header is present (or it is too long),
 ///   the processor is a no-op.</description></item>
 ///   <item><description>On a cache hit (matching record whose <c>date_complete</c> is in the
-///   future), the cached body and HTTP status are written to <c>exchange.Out</c> and the
+///   future), the cached body and HTTP status are written to <c>exchange.Out</c> (or, for a record
+///   kept without its body because the answer carried a one-time secret, a
+///   <see cref="SecretWithheldReplayResponse"/> with that status) and the
 ///   route is short-circuited via <see cref="IExchange.Stop"/> — downstream business
 ///   processors and <c>WireTap</c> do NOT run, so no audit event is emitted for the
 ///   replayed response (intended: the original event was emitted on first execution).</description></item>
@@ -116,8 +119,9 @@ internal sealed class IdempotencyProcessor : IProcessor
             if (hit is null) return;
 
             exchange.Out ??= new redb.Route.Core.Message();
+            // As JSON, like every replayed body, so each transport writes it the way it writes a replay today.
             exchange.Out.Body = hit.Props.SecretWithheld
-                ? IdempotencySecretOperations.WithheldReplayBody()
+                ? WithheldReplayBody
                 : DeserializeBody(hit.Props.ResponseBody);
             exchange.Out.Headers["redbHttp.ResponseCode"] = hit.Props.StatusCode;
             exchange.Out.Headers["Idempotency-Replayed"] = "true";
@@ -136,6 +140,8 @@ internal sealed class IdempotencyProcessor : IProcessor
             _logger?.LogWarning(ex, "Idempotency lookup failed; proceeding without cache.");
         }
     }
+
+    private static readonly JsonElement WithheldReplayBody = JsonSerializer.SerializeToElement(new SecretWithheldReplayResponse());
 
     internal static string ComposeName(string scope, string operation, string caller, string key)
         => $"idem:{scope}:{operation}:{caller}:{key}";
@@ -251,9 +257,9 @@ internal sealed class IdempotencyCaptureProcessor : IProcessor
 
             var scope = exchange.Properties.TryGetValue(IdempotencyProperties.Scope, out var sc) ? sc as string : null;
 
-            // An answer with a one-time secret is recorded without its body: the record still stops a repeat from
-            // running the operation again, and the repeat is told the secret is not shown again.
-            var secretWithheld = IdempotencySecretOperations.Carries(scope, operation);
+            // An answer with a one-time secret is recorded without its body: the record still stops a repeat
+            // from running the operation again, and the repeat is told the secret is not shown again.
+            var secretWithheld = OneTimeSecrets.Carries(responseSource.Body);
 
             var record = new RedbObject<IdempotencyRecordProps>
             {

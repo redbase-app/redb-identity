@@ -110,7 +110,7 @@ internal sealed class SigningKeysManagementProcessor : IProcessor
             return;
         }
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { success = true, kid };
+        exchange.Out.Body = new SigningKeyRetiredResponse { Kid = kid };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.SigningKeyRetired;
         exchange.Properties["identity-event-data"] = new { Kid = kid };

@@ -2,6 +2,8 @@ using redb.Identity.Contracts.Routes;
 using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
+using redb.Identity.Contracts.Common;
+using redb.Identity.Contracts.Users;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -48,10 +50,10 @@ internal sealed class ImpersonationManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new Message();
-                exchange.Out.Body = new
+                exchange.Out.Body = new ErrorResponse
                 {
-                    error = "invalid_operation",
-                    error_description = $"Unknown operation: {operation}"
+                    Error = "invalid_operation",
+                    ErrorDescription = $"Unknown operation: {operation}"
                 };
                 break;
         }
@@ -68,10 +70,10 @@ internal sealed class ImpersonationManagementProcessor : IProcessor
         if (target is null)
         {
             exchange.Out ??= new Message();
-            exchange.Out.Body = new
+            exchange.Out.Body = new ErrorResponse
             {
-                error = "not_found",
-                error_description = $"User {targetId} not found"
+                Error = "not_found",
+                ErrorDescription = $"User {targetId} not found"
             };
             return;
         }
@@ -79,10 +81,10 @@ internal sealed class ImpersonationManagementProcessor : IProcessor
         var adminSubject = exchange.Properties.TryGetValue("identity:management-subject", out var s) ? s as string : null;
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new
+        exchange.Out.Body = new ImpersonationStartedResponse
         {
-            targetUserId = target.Id,
-            targetLogin = target.Login
+            TargetUserId = target.Id,
+            TargetLogin = target.Login
         };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.UserImpersonationStarted;
@@ -101,7 +103,7 @@ internal sealed class ImpersonationManagementProcessor : IProcessor
         var adminSubject = exchange.Properties.TryGetValue("identity:management-subject", out var s) ? s as string : null;
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { stopped = true };
+        exchange.Out.Body = new ImpersonationStoppedResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.UserImpersonationStopped;
         exchange.Properties["identity-event-data"] = new

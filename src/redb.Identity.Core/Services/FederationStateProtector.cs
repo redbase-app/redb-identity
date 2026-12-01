@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using redb.Identity.Core.Configuration;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Services;
 
@@ -161,7 +162,7 @@ public sealed class FederationStateProtector
         FederationState? state;
         try
         {
-            var encrypted = Convert.FromBase64String(protectedState);
+            var encrypted = Base64Canonical.Decode(protectedState);
             var json = _protector.Unprotect(encrypted);
             state = JsonSerializer.Deserialize<FederationState>(json);
         }

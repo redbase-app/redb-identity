@@ -17,6 +17,7 @@
     "mounted as env, or host appsettings outside source control). The fields that",
     "qualify as secrets are:",
     "  Identity:RecoveryCodePepper                                   (base64 random)",
+    "  Identity:RecoveryCodePreviousPeppers[i]                       (base64, after a rotation)",
     "  Identity:DynamicRegistrationInitialAccessToken                (bearer token)",
     "  Identity:FederationProviders[i]:ClientSecret                  (per provider)",
     "  Identity:RateLimit:RedisConnectionString                      (if Redis backend)",
@@ -105,6 +106,7 @@
     "MfaLockoutClockSkew": "00:00:05",
 
     "RecoveryCodePepper": null,
+    "RecoveryCodePreviousPeppers": null,
     "RecoveryCodePbkdf2Iterations": 600000,
 
     "LoginTitle": "Sign In",

@@ -153,6 +153,8 @@ DELETE FROM identity_audit_log;";
                 ProviderName = "Npgsql"
             }));
 
+        // The audit targets are sent through the delivery outbox; its table comes from this listener.
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
         _ctx.AddRoutes(new IdentityCoreRouteBuilder(
             _sp,
             Options.Create(identityOptions),
@@ -182,6 +184,17 @@ DELETE FROM identity_audit_log;";
         var producer = endpoint.CreateProducer();
         await producer.Process(exchange);
         return exchange;
+    }
+
+    private async Task<List<Dictionary<string, object?>>> WaitForAuditRows(string eventType, int atLeast)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            var rows = await QueryAuditRows(eventType);
+            if (rows.Count >= atLeast || DateTime.UtcNow > deadline) return rows;
+            await Task.Delay(200);
+        }
     }
 
     private async Task<List<Dictionary<string, object?>>> QueryAuditRows(string? eventType = null)
@@ -260,8 +273,8 @@ DELETE FROM identity_audit_log;";
         exchange.In.Headers.Should().ContainKey("event_type", "EventDispatchProcessor should set Out headers which get merged to In");
         exchange.Exception.Should().BeNull("Events route should not throw: {0}", exchange.Exception?.ToString());
 
-        // Multicast is synchronous in the pipeline — no delay needed
-        var rows = await QueryAuditRows("TestDirect");
+        // The target is sent by the delivery worker (it polls every 2 s), not by the events route.
+        var rows = await WaitForAuditRows("TestDirect", 1);
         rows.Should().ContainSingle();
         rows[0]["event_type"].Should().Be("TestDirect");
         rows[0]["client_id"].Should().Be("direct-test-client");
@@ -276,10 +289,8 @@ DELETE FROM identity_audit_log;";
 
         exchange.Exception.Should().BeNull();
 
-        // WireTap is fire-and-forget — small delay for async processing
-        await Task.Delay(500);
-
-        var rows = await QueryAuditRows("ScopeCreated");
+        // WireTap, then the delivery worker: wait for the row.
+        var rows = await WaitForAuditRows("ScopeCreated", 1);
         rows.Should().HaveCountGreaterThanOrEqualTo(1);
         rows.Last()["event_type"].Should().Be("ScopeCreated");
         rows.Last()["event_id"].Should().NotBeNull();
@@ -303,7 +314,7 @@ DELETE FROM identity_audit_log;";
 
         exchange.Exception.Should().BeNull();
 
-        var rows = await QueryAuditRows("TestNullFields");
+        var rows = await WaitForAuditRows("TestNullFields", 1);
         rows.Should().ContainSingle();
         rows[0]["user_id"].Should().BeNull();
         rows[0]["client_id"].Should().BeNull();
@@ -321,9 +332,7 @@ DELETE FROM identity_audit_log;";
             new CreateScopeRequest { Name = scopeName, DisplayName = "TS Test" });
         exchange.Exception.Should().BeNull();
 
-        await Task.Delay(500);
-
-        var rows = await QueryAuditRows("ScopeCreated");
+        var rows = await WaitForAuditRows("ScopeCreated", 1);
         rows.Should().HaveCountGreaterThanOrEqualTo(1);
 
         var row = rows.Last();
@@ -357,9 +366,9 @@ DELETE FROM identity_audit_log;";
             exchange.Exception.Should().BeNull();
         }
 
-        // WireTap is fire-and-forget — poll until all 3 rows appear (up to 5 s)
+        // WireTap is fire-and-forget — then the delivery worker: poll until all 3 rows appear (up to 15 s)
         List<Dictionary<string, object?>> rows = [];
-        for (var attempt = 0; attempt < 10; attempt++)
+        for (var attempt = 0; attempt < 30; attempt++)
         {
             await Task.Delay(500);
             rows = await QueryAuditRows("ScopeCreated");

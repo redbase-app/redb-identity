@@ -67,6 +67,8 @@ internal sealed class FederationProviderManagementProcessor : IProcessor
         var request = exchange.In.Body as CreateFederationProviderRequest;
         if (request is null) { SetError(exchange, "validation_error", "Request body is required"); return; }
 
+        if (RefuseBlankSecret(exchange, request.ClientSecret)) return;
+
         var providerId = request.ProviderId.Trim().ToLowerInvariant();
 
         // Reject duplicates: ProviderId is [RedbUnique] (V4-UNIQUE) so a concurrent insert
@@ -76,7 +78,7 @@ internal sealed class FederationProviderManagementProcessor : IProcessor
             .ConfigureAwait(false);
         if (dup is not null)
         {
-            SetError(exchange, "conflict", $"Federation provider '{providerId}' already exists.");
+            SetError(exchange, "duplicate", $"Federation provider '{providerId}' already exists.");
             return;
         }
 
@@ -134,6 +136,7 @@ internal sealed class FederationProviderManagementProcessor : IProcessor
         var request = exchange.In.Body as UpdateFederationProviderRequest;
         if (request is null || !long.TryParse(request.Id, out var id) || id <= 0)
         { SetError(exchange, "validation_error", "Id is required"); return; }
+        if (RefuseBlankSecret(exchange, request.ClientSecret)) return;
 
         var obj = await redb.LoadAsync<FederationProviderProps>(id).ConfigureAwait(false);
         if (obj is null) { SetError(exchange, "not_found", $"Federation provider {id} not found"); return; }
@@ -187,7 +190,7 @@ internal sealed class FederationProviderManagementProcessor : IProcessor
         await IdentityDeletionHelper.DeleteAsync(redb, bg, id.Value).ConfigureAwait(false);
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.FederationProviderDeleted;
         exchange.Properties["identity-event-data"] = new { Id = id, ProviderId = providerId };
@@ -215,6 +218,19 @@ internal sealed class FederationProviderManagementProcessor : IProcessor
             Offset = request.Offset,
             Count = request.Count,
         };
+    }
+
+    /// <summary>
+    /// One rule for create and update: null or the empty string means no secret (on update, null leaves the stored
+    /// one alone and the empty string clears it); a value of white space only is refused, because no provider issues
+    /// such a secret and storing it would only fail later at the provider's token endpoint.
+    /// </summary>
+    private static bool RefuseBlankSecret(IExchange exchange, string? clientSecret)
+    {
+        if (string.IsNullOrEmpty(clientSecret) || !string.IsNullOrWhiteSpace(clientSecret)) return false;
+        SetError(exchange, "validation_error",
+            "ClientSecret must not be white space only; send an empty string or omit it for no secret.");
+        return true;
     }
 
     private static long? TryParseId(IExchange exchange)

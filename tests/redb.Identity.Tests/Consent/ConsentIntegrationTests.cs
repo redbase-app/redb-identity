@@ -146,7 +146,6 @@ public class ConsentIntegrationTests
             },
             new Dictionary<string, object?> { ["operation"] = "revoke" });
 
-        var revokeBody = revokeExchange.Out?.Body as dynamic;
         // Verify consent is revoked
         var afterRevoke = await _fx.WithRedb(redb =>
             new ConsentService(redb).CheckAsync(coreUser.Id, app.id, ["openid"]));

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using redb.Identity.Contracts.Mfa;
 using redb.Identity.Core.Models;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Services;
 
@@ -66,7 +67,7 @@ public sealed class MfaStateProtector : IMfaStateInspector
 
         try
         {
-            var encrypted = Convert.FromBase64String(protectedState);
+            var encrypted = Base64Canonical.Decode(protectedState);
             var json = _protector.Unprotect(encrypted);
             var state = JsonSerializer.Deserialize<MfaState>(json);
 

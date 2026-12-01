@@ -19,6 +19,7 @@ using redb.Route.RedbCore.Repositories;
 using redb.Route.RedbCore.Transactions;
 using redb.Route.Transactions;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes;
 
@@ -32,6 +33,9 @@ public class IdentityCoreRouteBuilder : RouteBuilder
     private readonly string? _redbName;
     private readonly RedbIdentityOptions _options;
     private readonly IdentityAuditOptions _auditOptions;
+
+    /// <summary>The thread pool profile of the wire taps that carry events to the events route.</summary>
+    internal const string EventTapPool = "identity-audit";
     private readonly IProcessor? _managementAuth;
     private readonly IProcessor? _scimAuth;
 
@@ -72,7 +76,21 @@ public class IdentityCoreRouteBuilder : RouteBuilder
     {
         var handler = _sp.GetRequiredService<RedbRouteOpenIddictServerHandler>();
         var timeProvider = _sp.GetService<TimeProvider>() ?? TimeProvider.System;
+
+        // One subscription cache per route set: the events route reads it, the webhook management
+        // processor drops it on every change. The registered instance when AddRedbIdentityServer ran.
+        var webhookCache = _sp.GetService<redb.Identity.Core.Events.WebhookSubscriptionCache>()
+            ?? new redb.Identity.Core.Events.WebhookSubscriptionCache(timeProvider, _options.Delivery.SubscriptionCache);
         var uniqueViolationMetrics = _sp.GetService<redb.Identity.Core.Metrics.IdentityMetrics>();
+
+        // Every event leaves its route on a wire tap to the events route. The taps share one bounded pool
+        // profile: at most Identity:Audit:TapConcurrency events in the events route at once per tap; past
+        // the queue the request that raised the event runs it itself, so a slow audit write slows the
+        // requests instead of piling up work without bound.
+        Context?.AddThreadPoolProfile(EventTapPool, new redb.Route.Configuration.ThreadPoolProfile
+        {
+            MaxConcurrency = Math.Max(1, _auditOptions.TapConcurrency),
+        });
 
         // ── Builder-level error handling ──
 
@@ -228,7 +246,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .Traced("identity.token-request")
                 .Metered("identity.token-request", new TokenEndpointProcessor(handler, timeProvider))
             .EndTraced()
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 2. Authorize (WireTap). Not route-transacted, and correctly so: the only write is a single
         // authorization-code entry through OpenIddict's authorization store — one store operation,
@@ -238,7 +256,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         From(IdentityEndpoints.Authorize)
             .RouteId(IdentityEndpoints.RouteIds.Authorize)
             .Process(new AuthorizeEndpointProcessor(handler))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 3. Userinfo (read-only, no WireTap)
         From(IdentityEndpoints.Userinfo)
@@ -253,9 +271,9 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .DoTry()
                 .Process(new IntrospectionEndpointProcessor(handler))
             .DoCatch<SecurityTokenExpiredException>()
-                .Process(e => { e.Out ??= e.In; e.Out.Body = new { active = false }; })
+                .Process(e => { e.Out ??= e.In; e.Out.Body = new redb.Identity.Contracts.Tokens.IntrospectionResponse { Active = false }; })
             .End()
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 5. Revoke (WireTap). Not route-transacted, correctly: a single token-status write through
         // OpenIddict's token store — one atomic store operation, no multi-row write for a route
@@ -264,7 +282,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         From(IdentityEndpoints.Revoke)
             .RouteId(IdentityEndpoints.RouteIds.Revoke)
             .Process(new RevocationEndpointProcessor(handler, timeProvider))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 6. Discovery (read-only, no WireTap)
         From(IdentityEndpoints.Discovery)
@@ -298,13 +316,13 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.Device)
                 .RouteId(IdentityEndpoints.RouteIds.Device)
                 .Process(new DeviceEndpointProcessor(handler))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             // 9. End-User Verification (RFC 8628 §3.3).
             From(IdentityEndpoints.Verification)
                 .RouteId(IdentityEndpoints.RouteIds.Verification)
                 .Process(new VerificationEndpointProcessor(handler))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // Pushed Authorization Requests (RFC 9126 / Z6). PAR persists a one-time request_uri
@@ -326,13 +344,12 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .Traced("identity.par-request")
                     .Metered("identity.par-request", new PushedAuthorizationEndpointProcessor(handler))
                 .EndTraced()
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // Dynamic Client Registration (RFC 7591). No Idempotency-Key cache: a registrant has no caller identity of its
-        // own to key a replay by (the initial access token is one shared value, open registration has none), so a
-        // cached answer, client_secret included, would go to whoever repeats the key; a repeated registration
-        // registers again. NOTE on tx: DynamicRegistrationProcessor
+        // own to key a replay by (the initial access token is one shared value, open registration has none); a
+        // repeated registration registers again. NOTE on tx: DynamicRegistrationProcessor
         // ONLY calls _context.GetIdentityService<IOpenIddictApplicationManager>() — the
         // application persist + secret-hash both flow through OpenIddict's DI-scoped
         // RedbApplicationStore (a different IRedbService, different SqliteRedbConnection)
@@ -354,7 +371,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                     _sp.GetRequiredService<IOptions<RedbIdentityOptions>>(),
                     timeProvider: null,
                     loggerFactory: _sp.GetService<ILoggerFactory>()))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             // Z2 (RFC 7592): Client configuration endpoint. Read/Update/Delete gated by the
             // registration_access_token issued at DCR time. ClientRegistrationManagementProcessor
@@ -367,8 +384,8 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             // pattern as account/register. Atomicity at OpenIddict store level is preserved.
             From(IdentityEndpoints.DynamicRegisterManage)
                 .RouteId(IdentityEndpoints.RouteIds.DynamicRegisterManage)
-                .Process(new ClientRegistrationManagementProcessor(Context!, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .Process(new ClientRegistrationManagementProcessor(Context!, _redbName, _options))
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // 10. Login (credential verification → session cookie set by HTTP facade).
@@ -396,7 +413,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .Traced("identity.login")
                 .Metered("identity.login", new LoginProcessor(_sp));
         if (loginFailureRecorder is not null) loginRoute = loginRoute.Process(loginFailureRecorder);
-        loginRoute.EndTraced().WireTap(IdentityEndpoints.Events);
+        loginRoute.EndTraced().WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 11. MFA TOTP verification (code → session with mfaVerified)
         // B3: dedup by (jti, code) — defends against retransmits / captured-request replay,
@@ -437,14 +454,14 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .Traced("identity.mfa-verify")
                 .Metered("identity.mfa-verify", new MfaVerifyProcessor(_sp))
             .EndTraced()
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 11b. MFA challenge dispatch (SMS/Email OTP send)
         From(IdentityEndpoints.MfaChallenge)
             .RouteId(IdentityEndpoints.RouteIds.MfaChallenge)
             .Process(trustedProxy)
             .Process(new MfaChallengeProcessor(_sp))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 11c. B9 / BUG-9 — Auth0-style gated method enumeration.
         From(IdentityEndpoints.MfaListMethods)
@@ -477,7 +494,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .RouteId(IdentityEndpoints.RouteIds.MfaRecovery)
             .Process(trustedProxy)
             .Process(new MfaRecoveryProcessor(_sp))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13. MFA management (setup, confirm, disable, status)
         // B8: RequireSelfOrAdminProcessor enforces self-vs-admin so a token with the
@@ -510,7 +527,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         mfaManageRoute = mfaManageRoute.Process(new MfaSetupProcessor(_sp));
         var mfaManagePost = BuildIdempotencyPost();
         if (mfaManagePost is not null) mfaManageRoute = mfaManageRoute.Process(mfaManagePost);
-        mfaManageRoute.WireTap(IdentityEndpoints.Events);
+        mfaManageRoute.WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // ── Management endpoints (all with WireTap) ──
 
@@ -527,21 +544,21 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             "manage-apps",
             new ApplicationManagementProcessor(Context!, _redbName, _options),
             wrapInRedbTx: false)
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 9. Manage Scopes — E1: tx-wrapped. E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageScopes).RouteId(IdentityEndpoints.RouteIds.ManageScopes),
             "manage-scopes",
             new ScopeManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 10. Manage Users — E1: tx-wrapped (multi-row writes for users + props). E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageUsers).RouteId(IdentityEndpoints.RouteIds.ManageUsers),
             "manage-users",
             new UserManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 11. Manage Tokens — E1: tx-wrapped (revoke/cleanup batches). E2: Idempotency-Key cache.
         var backgroundDeletion = _sp.GetService<IBackgroundDeletionService>();
@@ -550,21 +567,21 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.ManageTokens).RouteId(IdentityEndpoints.RouteIds.ManageTokens),
             "manage-tokens",
             new TokenManagementProcessor(Context!, _redbName, cleanupProcessor))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 12. Manage Groups — E1: tx-wrapped. E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageGroups).RouteId(IdentityEndpoints.RouteIds.ManageGroups),
             "manage-groups",
             new GroupManagementProcessor(Context!, _redbName, backgroundDeletion))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13. Manage Consents — E1: tx-wrapped. E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageConsents).RouteId(IdentityEndpoints.RouteIds.ManageConsents),
             "manage-consents",
             new ConsentManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13b. H9 — Audit query (read-only, no tx/idempotency/WireTap).
         From(IdentityEndpoints.ManageAudit)
@@ -584,7 +601,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                     .RouteId(IdentityEndpoints.RouteIds.ManageSigningKeys)
                     .Process(RequireManagementContext)
                     .Process(new SigningKeysManagementProcessor(signingKeyStore))
-                    .WireTap(IdentityEndpoints.Events);
+                    .WireTap(IdentityEndpoints.Events, EventTapPool);
             }
         }
 
@@ -594,42 +611,42 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             .RouteId(IdentityEndpoints.RouteIds.ManageImpersonation)
             .Process(RequireManagementContext)
             .Process(new ImpersonationManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13c. H5 — Manage Claim Mappers (declarative claims). E1: tx, E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageClaimMappers).RouteId(IdentityEndpoints.RouteIds.ManageClaimMappers),
             "manage-claim-mappers",
             new ClaimMapperManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13d. H5 — Manage Claim Scopes (reusable mapper bundles + Application↔Scope assignments).
         WithIdempotentTx(
             From(IdentityEndpoints.ManageClaimScopes).RouteId(IdentityEndpoints.RouteIds.ManageClaimScopes),
             "manage-claim-scopes",
             new ClaimScopeManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13e. S2 — Manage Claim Definitions (schema with required + type + regex).
         WithIdempotentTx(
             From(IdentityEndpoints.ManageClaimDefinitions).RouteId(IdentityEndpoints.RouteIds.ManageClaimDefinitions),
             "manage-claim-definitions",
             new ClaimDefinitionsManagementProcessor(Context!, _redbName, _sp.GetRequiredService<ILoggerFactory>().CreateLogger<ClaimDefinitionsManagementProcessor>()))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13f. B.3 — Manage Roles (registry + assignments).
         WithIdempotentTx(
             From(IdentityEndpoints.ManageRoles).RouteId(IdentityEndpoints.RouteIds.ManageRoles),
             "manage-roles",
             new RoleManagementProcessor(Context!, _redbName, _sp.GetRequiredService<ILoggerFactory>().CreateLogger<RoleManagementProcessor>()))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 13g. W1 — Manage Webhook subscriptions (admin CRUD).
         WithIdempotentTx(
             From(IdentityEndpoints.ManageWebhooks).RouteId(IdentityEndpoints.RouteIds.ManageWebhooks),
             "manage-webhooks",
-            new WebhookManagementProcessor(Context!, _redbName, _sp.GetRequiredService<ILoggerFactory>().CreateLogger<WebhookManagementProcessor>()))
-            .WireTap(IdentityEndpoints.Events);
+            new WebhookManagementProcessor(Context!, _redbName, _sp.GetRequiredService<ILoggerFactory>().CreateLogger<WebhookManagementProcessor>(), webhookCache))
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 14. Logout — E1: tx-wrapped (revokes session + tokens).
         var logoutLogger = _sp.GetRequiredService<ILoggerFactory>().CreateLogger<LogoutProcessor>();
@@ -638,20 +655,20 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         WithRedbTx(From(IdentityEndpoints.Logout)
             .RouteId(IdentityEndpoints.RouteIds.Logout))
             .Process(new LogoutProcessor(Context!, oidcServerOptions, logoutConfirmation, _redbName, logoutLogger))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 14b. Consent grant (user-facing approval from consent page) — E1: tx-wrapped.
         WithRedbTx(From(IdentityEndpoints.ConsentGrant)
             .RouteId(IdentityEndpoints.RouteIds.ConsentGrant))
             .Process(new ConsentGrantProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 15. Manage Sessions — E1: tx-wrapped. E2: Idempotency-Key cache.
         WithIdempotentTx(
             From(IdentityEndpoints.ManageSessions).RouteId(IdentityEndpoints.RouteIds.ManageSessions),
             "manage-sessions",
             new SessionManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 15a. W6-0: Backchannel revoked-sids list — `add` and `since` operations.
         // E1: tx-wrapped. E2: Idempotency-Key cache (RPs may retry add on transient errors).
@@ -663,7 +680,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 _sp.GetRequiredService<IOptions<RedbIdentityOptions>>(),
                 _redbName,
                 timeProvider))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 15b. /me/sessions — H3-SSO (v1.0 DoD §6 scoped-subset). Self-service list/revoke
         // of the caller's own sessions. User id is derived from the authenticated token
@@ -675,7 +692,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.MeSessions).RouteId(IdentityEndpoints.RouteIds.MeSessions))
             .Process(RequireManagementContext)
             .Process(new MeSessionsProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 15c. /me/profile + /me/password + /me/mfa + /me/consents — H3 (v1.0 DoD §6).
         // Self-service "complete SSO account console" surface. Each processor derives
@@ -697,12 +714,12 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         From(IdentityEndpoints.MeProfile).RouteId(IdentityEndpoints.RouteIds.MeProfile)
             .Process(RequireManagementContext)
             .Process(new MeProfileProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         From(IdentityEndpoints.MePassword).RouteId(IdentityEndpoints.RouteIds.MePassword)
             .Process(RequireManagementContext)
             .Process(new MePasswordProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // N-4 (Session C): anonymous password-recovery endpoints. Anti-enumeration is
         // enforced inside the processor (always 200/success). trustedProxy + perIpThrottle
@@ -714,7 +731,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         if (perIpThrottle is not null) passwordForgotRoute = passwordForgotRoute.Process(perIpThrottle);
         passwordForgotRoute
             .Process(new PasswordForgotProcessor(Context!, _sp, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         var passwordResetRoute = From(IdentityEndpoints.PasswordReset)
             .RouteId(IdentityEndpoints.RouteIds.PasswordReset)
@@ -722,7 +739,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         if (perIpThrottle is not null) passwordResetRoute = passwordResetRoute.Process(perIpThrottle);
         passwordResetRoute
             .Process(new PasswordResetProcessor(Context!, _sp, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // N-4 (Session C, N4-6): e-mail-verification routes. Feature-gated by
         // RedbIdentityOptions.EmailVerification.Enabled (default OFF) so existing
@@ -734,7 +751,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.MeEmailVerifySend).RouteId(IdentityEndpoints.RouteIds.MeEmailVerifySend)
                 .Process(RequireManagementContext)
                 .Process(new EmailVerifySendProcessor(Context!, _sp, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             var emailVerifyConfirmRoute = From(IdentityEndpoints.EmailVerifyConfirm)
                 .RouteId(IdentityEndpoints.RouteIds.EmailVerifyConfirm)
@@ -743,7 +760,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 emailVerifyConfirmRoute = emailVerifyConfirmRoute.Process(perIpThrottle);
             emailVerifyConfirmRoute
                 .Process(new EmailVerifyConfirmProcessor(Context!, _sp, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // N-4 (Session E, N4-7): strict verify-then-commit change-of-e-mail routes.
@@ -755,7 +772,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.MeChangeEmailRequest).RouteId(IdentityEndpoints.RouteIds.MeChangeEmailRequest)
                 .Process(RequireManagementContext)
                 .Process(new ChangeEmailRequestProcessor(Context!, _sp, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             var changeEmailConfirmRoute = From(IdentityEndpoints.ChangeEmailConfirm)
                 .RouteId(IdentityEndpoints.RouteIds.ChangeEmailConfirm)
@@ -764,7 +781,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 changeEmailConfirmRoute = changeEmailConfirmRoute.Process(perIpThrottle);
             changeEmailConfirmRoute
                 .Process(new ChangeEmailConfirmProcessor(Context!, _sp, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // N-3 (sub-step N3-7): anonymous self-service account registration. Feature-gated
@@ -795,7 +812,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 accountRegisterRoute = accountRegisterRoute.Process(perIpThrottle);
             accountRegisterRoute
                 .Process(new AccountRegisterProcessor(Context!, _sp, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // MeMfa / MeWebAuthn / MfaWebAuthn — all three processors resolve IRedbService
@@ -804,7 +821,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         From(IdentityEndpoints.MeMfa).RouteId(IdentityEndpoints.RouteIds.MeMfa)
             .Process(RequireManagementContext)
             .Process(new MeMfaProcessor(_sp))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // MFA-3: WebAuthn routes are gated on the master switch. When disabled the controller
         // surface still binds (returns 404 if no route) but no in-process route exists.
@@ -813,25 +830,25 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.MeWebAuthn).RouteId(IdentityEndpoints.RouteIds.MeWebAuthn)
                 .Process(RequireManagementContext)
                 .Process(new MeWebAuthnProcessor(_sp))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             From(IdentityEndpoints.MfaWebAuthn).RouteId(IdentityEndpoints.RouteIds.MfaWebAuthn)
                 .Process(new WebAuthnAssertProcessor(_sp))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         WithRedbTx(
             From(IdentityEndpoints.MeConsents).RouteId(IdentityEndpoints.RouteIds.MeConsents))
             .Process(RequireManagementContext)
             .Process(new MeConsentsProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // H8 (DoD §4 gap (b)/(d)): self-service federated identity link/unlink/list.
         WithRedbTx(
             From(IdentityEndpoints.MeFederatedIdentities).RouteId(IdentityEndpoints.RouteIds.MeFederatedIdentities))
             .Process(RequireManagementContext)
             .Process(new MeFederatedIdentitiesProcessor(Context!, _sp, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // H8 (DoD §4 gap (e)): admin CRUD over PROPS-stored federation providers.
         // E1 tx + E2 Idempotency-Key cache, mirroring the ClaimMapperManagement wiring above.
@@ -839,7 +856,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.ManageFederationProviders).RouteId(IdentityEndpoints.RouteIds.ManageFederationProviders),
             "manage-federation-providers",
             new FederationProviderManagementProcessor(Context!, _redbName))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // ── SCIM 2.0 endpoints (RFC 7644) ──
 
@@ -851,13 +868,13 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 From(IdentityEndpoints.ScimUsers).RouteId(IdentityEndpoints.RouteIds.ScimUsers),
                 "scim-users",
                 new ScimUserProcessor(Context!, _redbName))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             WithIdempotentTx(
                 From(IdentityEndpoints.ScimGroups).RouteId(IdentityEndpoints.RouteIds.ScimGroups),
                 "scim-groups",
                 new ScimGroupProcessor(Context!, _redbName, backgroundDeletion: backgroundDeletion))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             // H1 (RFC 7644 §3.7): SCIM Bulk endpoint. Each inner op is dispatched to its
             // own SCIM route (which is itself WithIdempotentTx), so partial-success
@@ -870,7 +887,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                     .Process(new ScimBulkProcessor(Context!,
                         _options.ScimBulkMaxOperations,
                         _options.ScimBulkMaxPayloadSize))
-                    .WireTap(IdentityEndpoints.Events);
+                    .WireTap(IdentityEndpoints.Events, EventTapPool);
             }
         }
 
@@ -881,7 +898,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.FederationChallenge)
                 .RouteId(IdentityEndpoints.RouteIds.FederationChallenge)
                 .Process(new FederationChallengeProcessor(_sp))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
 
             // Federation callback creates/updates federated user + identity link.
             // FederationCallbackProcessor takes ONLY IServiceProvider (no IRouteContext);
@@ -895,7 +912,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.FederationCallback)
                 .RouteId(IdentityEndpoints.RouteIds.FederationCallback)
                 .Process(new FederationCallbackProcessor(_sp))
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // ── Cross-context auth processors (consumed by the HTTP facade module) ──
@@ -936,7 +953,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         WithRedbTx(From(IdentityEndpoints.BootstrapAdmin)
             .RouteId(IdentityEndpoints.RouteIds.BootstrapAdmin))
             .Process(new BootstrapAdminProcessor(Context!, bootstrapOpts, timeProvider, bootstrapLoggerFactory))
-            .WireTap(IdentityEndpoints.Events);
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // ── Event dispatch + Audit ──
 
@@ -970,26 +987,53 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         // Eager construction here would null-deref ProducerTemplate.ctor for
         // tests that pass a null context to Configure — those are pure
         // route-shape probes that never actually deliver.
-        var webhookLogger = _sp.GetRequiredService<ILoggerFactory>()
-            .CreateLogger<WebhookDeliveryProcessor>();
-        eventsRoute = eventsRoute.Process(new WebhookDeliveryProcessor(
-            Context!, _redbName, webhookLogger));
+        // Webhooks: the event is put into the outbox (identity_delivery_outbox), one row per matching
+        // subscription, after the audit row; the delivery worker below sends it. Nothing is sent from
+        // here, so a slow subscriber never holds this route.
+        eventsRoute = eventsRoute.Process(new WebhookEnqueueProcessor(
+            Context!, _redbName, webhookCache,
+            _sp.GetRequiredService<ILoggerFactory>().CreateLogger<WebhookEnqueueProcessor>()));
 
-        // Chain to audit multicast if audit is enabled with active targets
-        var enabledTargets = _auditOptions is { Enabled: true }
-            ? _auditOptions.Targets.Where(t => t.Enabled && !string.IsNullOrEmpty(t.Uri)).ToArray()
-            : [];
-
-        if (enabledTargets.Length > 0)
+        // External audit targets (Identity:Audit:Targets): one outbox row per enabled target, sent by the
+        // same worker with retries, so a target that is down neither holds this route nor loses the event.
+        var enabledTargets = AuditTargetEnqueueProcessor.EnabledTargets(_auditOptions);
+        if (enabledTargets.Count > 0)
         {
-            // Boundary: typed IdentityEvent → JSON bytes for external transports
-            // (Kafka/Elasticsearch/RabbitMQ/log). The PROPS sink above runs first on the typed
-            // payload; only after that we wire-encode for multicast targets that don't
-            // negotiate ContentType themselves.
-            eventsRoute
-                .Marshal(typeof(redb.Route.Serialization.JsonMessageSerializer))
-                .Multicast(enabledTargets.Select(t => t.Uri).ToArray());
+            eventsRoute = eventsRoute.Process(new AuditTargetEnqueueProcessor(
+                Context!, _redbName, enabledTargets,
+                _sp.GetRequiredService<ILoggerFactory>().CreateLogger<AuditTargetEnqueueProcessor>()));
         }
+
+        // The delivery worker: leader-only under a Tsak cluster (.Cluster(true)); every row is also
+        // leased by the database, so several nodes without a cluster policy never send one row twice.
+        var delivery = _options.Delivery;
+        if (delivery.PollInterval > TimeSpan.Zero && delivery.PollInterval != Timeout.InfiniteTimeSpan)
+        {
+            From(TimerDsl.Every("webhook-delivery")
+                    .Period((int)Math.Max(1, delivery.PollInterval.TotalMilliseconds))
+                    .Delay((int)Math.Max(1, delivery.PollInterval.TotalMilliseconds)))
+                .RouteId(IdentityEndpoints.RouteIds.WebhookDelivery)
+                .Cluster(true)
+                .Process(new WebhookDeliveryWorker(_sp, Context!, delivery, timeProvider,
+                    _sp.GetRequiredService<ILoggerFactory>().CreateLogger<WebhookDeliveryWorker>(),
+                    auditTargets: enabledTargets));
+        }
+
+        // Finished outbox rows past their retention go in batches; pending rows never do. Leader-only.
+        if (delivery.CleanupInterval > TimeSpan.Zero && delivery.CleanupInterval != Timeout.InfiniteTimeSpan)
+        {
+            From(TimerDsl.Every("delivery-cleanup")
+                    .Period((int)Math.Min(int.MaxValue, delivery.CleanupInterval.TotalMilliseconds))
+                    .Delay(60_000))
+                .RouteId(IdentityEndpoints.RouteIds.DeliveryCleanup)
+                .Cluster(true)
+                .Process(new OutboxCleanupProcessor(_sp, delivery,
+                    _sp.GetRequiredService<ILoggerFactory>().CreateLogger<OutboxCleanupProcessor>()));
+        }
+
+        // The backlog gauges read the outbox on every node, whichever runs the worker.
+        if (_sp.GetService<redb.Identity.Core.Events.DeliveryBacklog>() is { } backlog)
+            _sp.GetService<redb.Identity.Core.Metrics.IdentityMetrics>()?.ObserveDeliveryBacklog(backlog);
 
         // ── Token cleanup timer ──
 
@@ -1003,7 +1047,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .RouteId("identity-token-cleanup")
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(cleanupProcessor)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // ── Session cleanup timer ──
@@ -1021,7 +1065,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .RouteId("identity-session-cleanup")
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(sessionCleanupProcessor)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // ── Revoked-SIDs cleanup timer (W6-0) ──
@@ -1042,7 +1086,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .RouteId(IdentityEndpoints.RouteIds.RevokedSidsCleanup)
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(revokedSidsCleanupProcessor)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // ── Idempotency record cleanup timer ──
@@ -1063,7 +1107,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .RouteId("identity-idempotency-cleanup")
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(idempotencyCleanupProcessor)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
 
         // ── MFA OTP cleanup timer (B3) ──
@@ -1082,7 +1126,27 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .RouteId("identity-mfa-otp-cleanup")
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(mfaOtpCleanupProcessor)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
+        }
+
+        // ── Pepper rotation report ──
+
+        // 18b'. While previous peppers are configured, the leader logs once after start and then daily how many users
+        // still hold recovery codes under each of them, so the operator knows when a value can be removed.
+        // The provider is resolved when the timer first fires, as the MFA and link stores do on first use, so a host
+        // that never touches the pepper does not have to configure one.
+        if (_options.RecoveryCodePreviousPeppers is { Length: > 0 })
+        {
+            var pepperReportProcessor = new PepperUsageReportProcessor(
+                Context!, _redbName, () => _sp.GetRequiredService<RecoveryCodePepperProvider>(),
+                _sp.GetRequiredService<ILoggerFactory>().CreateLogger<PepperUsageReportProcessor>());
+
+            From(TimerDsl.Every("pepper-usage-report")
+                    .Period((int)TimeSpan.FromDays(1).TotalMilliseconds)
+                    .Delay(60_000))
+                .RouteId("identity-pepper-usage-report")
+                .Cluster(true) // leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
+                .Process(pepperReportProcessor);
         }
 
         // ── MFA-3: WebAuthn consumed-challenge cleanup timer ──
@@ -1104,7 +1168,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                     .RouteId("identity-mfa-webauthn-challenge-cleanup")
                     .Cluster(true)
                     .Process(webAuthnCleanupProcessor)
-                    .WireTap(IdentityEndpoints.Events);
+                    .WireTap(IdentityEndpoints.Events, EventTapPool);
             }
         }
 
@@ -1156,7 +1220,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
             From(IdentityEndpoints.EmailSend)
                 .RouteId(IdentityEndpoints.RouteIds.EmailSend)
                 .To(smtpBuilder)
-                .WireTap(IdentityEndpoints.Events);
+                .WireTap(IdentityEndpoints.Events, EventTapPool);
         }
     }
 
@@ -1232,7 +1296,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
     /// broken") and as collateral 429s in <c>demo_jwks_rotation</c> once unrelated demos ran
     /// faster than the throttle window could reset.
     /// </summary>
-    private static string ExtractClientIdForThrottle(IExchange e)
+    internal static string ExtractClientIdForThrottle(IExchange e)
     {
         // (1) HTTP Basic Auth — RFC 6749 §2.3.1. Decode "Basic base64(client_id:client_secret)".
         if (e.In.Headers.TryGetValue("Authorization", out var authObj) && authObj is string auth
@@ -1241,7 +1305,7 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         {
             try
             {
-                var decoded = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(auth.AsSpan(6).ToString()));
+                var decoded = System.Text.Encoding.UTF8.GetString(Base64Canonical.Decode(auth.AsSpan(6).ToString()));
                 var colon = decoded.IndexOf(':');
                 var clientId = colon > 0 ? decoded[..colon] : decoded;
                 if (!string.IsNullOrEmpty(clientId)) return clientId;

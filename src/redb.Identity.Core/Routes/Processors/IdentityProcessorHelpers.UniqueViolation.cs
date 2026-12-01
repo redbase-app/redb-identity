@@ -117,4 +117,15 @@ internal static partial class IdentityProcessorHelpers
             new KeyValuePair<string, object?>("scheme", scheme),
             new KeyValuePair<string, object?>("column", column));
     }
+
+    /// <summary>
+    /// The same count for a processor that catches the violation itself and answers with its own
+    /// text: the metric must see those too, or it would report only the violations nobody expected.
+    /// </summary>
+    public static void CountUniqueViolation(
+        redb.Route.Abstractions.IRouteContext context, redb.Route.Abstractions.IExchange exchange, Exception ex)
+        => CountUniqueViolation(
+            redb.Identity.Core.Module.IdentityRouteContextExtensions
+                .GetIdentityServiceOrDefault<Metrics.IdentityMetrics>(context, exchange),
+            ex);
 }

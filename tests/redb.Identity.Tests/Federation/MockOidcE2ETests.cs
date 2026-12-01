@@ -16,6 +16,8 @@ namespace redb.Identity.Tests.Federation;
 /// Requires: <c>route-mock-oauth2</c> container on port 9199.
 /// </summary>
 [Collection("MockOidcE2E")]
+[Trait("Category", "Integration")]
+[Trait("Requires", "MockOAuth2")]
 public class MockOidcE2ETests
 {
     private readonly MockOidcE2EFixture _fx;
@@ -27,15 +29,7 @@ public class MockOidcE2ETests
         _out = output;
     }
 
-    private bool EnsureServerAvailable()
-    {
-        if (!_fx.IsServerAvailable)
-        {
-            _out.WriteLine("[SKIP] mock-oauth2-server is not available at " + MockOidcE2EFixture.Authority);
-            return false;
-        }
-        return true;
-    }
+    private void EnsureServerAvailable() => _fx.RequireServer();
 
     // ═══════════════════════════════════════════════
     //  Discovery
@@ -44,7 +38,7 @@ public class MockOidcE2ETests
     [Fact]
     public async Task Discovery_MockOidcServer_IsReachable()
     {
-        if (!EnsureServerAvailable()) return;
+        EnsureServerAvailable();
 
         using var http = new HttpClient();
         var disco = await http.GetStringAsync(
@@ -63,7 +57,7 @@ public class MockOidcE2ETests
     [Fact]
     public async Task FullE2E_NewUser_RealOidcFlow()
     {
-        if (!EnsureServerAvailable()) return;
+        EnsureServerAvailable();
 
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
         var mockUsername = $"e2e-user-{uniqueId}";
@@ -145,7 +139,7 @@ public class MockOidcE2ETests
     [Fact]
     public async Task FullE2E_RepeatLogin_ReturnsSameUser()
     {
-        if (!EnsureServerAvailable()) return;
+        EnsureServerAvailable();
 
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
         var mockUsername = $"e2e-repeat-{uniqueId}";
@@ -165,7 +159,7 @@ public class MockOidcE2ETests
     [Fact]
     public async Task FullE2E_DifferentUsers_CreateDifferentAccounts()
     {
-        if (!EnsureServerAvailable()) return;
+        EnsureServerAvailable();
 
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
 
@@ -179,7 +173,7 @@ public class MockOidcE2ETests
     [Fact]
     public async Task Challenge_RealDiscovery_ContainsPkceAndScopes()
     {
-        if (!EnsureServerAvailable()) return;
+        EnsureServerAvailable();
 
         var challengeBody = new Dictionary<string, object?>
         {

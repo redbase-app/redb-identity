@@ -49,7 +49,7 @@ internal sealed class TokenManagementProcessor : IProcessor
                 if (_cleanupProcessor is null)
                 {
                     exchange.Out ??= new redb.Route.Core.Message();
-                    exchange.Out.Body = new { error = "not_configured", error_description = "Token cleanup not configured" };
+                    exchange.Out.Body = new ErrorResponse { Error = "not_configured", ErrorDescription = "Token cleanup not configured" };
                 }
                 else
                 {
@@ -58,7 +58,7 @@ internal sealed class TokenManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -195,7 +195,7 @@ internal sealed class TokenManagementProcessor : IProcessor
             || !long.TryParse(idVal.ToString(), out var tokenId) || tokenId <= 0)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "validation_error", error_description = "tokenId is required" };
+            exchange.Out.Body = new ErrorResponse { Error = "validation_error", ErrorDescription = "tokenId is required" };
             return;
         }
 
@@ -203,15 +203,15 @@ internal sealed class TokenManagementProcessor : IProcessor
         if (token is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"Token {tokenId} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"Token {tokenId} not found" };
             return;
         }
 
-        token.Props.Status = Statuses.Revoked;
+        Stores.TokenStatus.Set(token, Statuses.Revoked);
         await _redb.SaveAsync(token);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         // The token's owner, so the event names the user: the subject column (value_guid) is the
         // public sub, the user's internal id is the key of their UserProps. A client token has no
@@ -236,7 +236,7 @@ internal sealed class TokenManagementProcessor : IProcessor
             || !long.TryParse(idVal.ToString(), out var userId) || userId <= 0)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "validation_error", error_description = "userId is required" };
+            exchange.Out.Body = new ErrorResponse { Error = "validation_error", ErrorDescription = "userId is required" };
             return;
         }
 
@@ -250,7 +250,7 @@ internal sealed class TokenManagementProcessor : IProcessor
         if (subjectGuid == Guid.Empty)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { revokedCount = 0 };
+            exchange.Out.Body = new RevokedCountResponse { RevokedCount = 0 };
             return;
         }
 
@@ -261,12 +261,12 @@ internal sealed class TokenManagementProcessor : IProcessor
 
         foreach (var token in tokens)
         {
-            token.Props.Status = Statuses.Revoked;
+            Stores.TokenStatus.Set(token, Statuses.Revoked);
             await _redb.SaveAsync(token);
         }
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { revokedCount = tokens.Count };
+        exchange.Out.Body = new RevokedCountResponse { RevokedCount = tokens.Count };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokensRevokedByUser;
         exchange.Properties["identity-event-data"] = new { UserId = userId, Count = tokens.Count };

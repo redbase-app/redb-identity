@@ -24,12 +24,19 @@ public static class ManagementErrorCodes
     {
         "not_found" => 404,
         "duplicate" => 409,
+        // A request that is well formed but cannot be carried out against the current state: the
+        // record already exists, or it is one that must not be removed.
+        "conflict" => 409,
         "validation_error" => 400,
         "invalid_request" => 400,
         "invalid_operation" => 400,
         "invalid_password" => 400,
         "weak_password" => 400,
         "registration_disabled" => 403,
+        // A one-time code (e-mail MFA enrollment) asked for too often, not delivered, or with no channel to send it.
+        "rate_limited" => 429,
+        "delivery_failed" => 502,
+        "no_channel" => 501,
         "server_error" => 500,
         _ => 400,
     };

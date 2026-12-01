@@ -7,12 +7,14 @@
 #     * advertises JAR in discovery (request_parameter_supported, alg values);
 #     * accepts a validly signed request object (redirects to login, not error);
 #     * takes parameters from INSIDE the JWT over the outside (§6.1);
+#     * fetches a request_uri the client registered, and refuses one it did not
+#       (invalid_request_uri, never contacted: Jar.RequireRequestUriRegistration);
 #     * rejects an UNSIGNED object (alg:none) — the whole point of JAR;
 #     * rejects an object signed by the WRONG key.
 #
-#   The client registers an inline JWKS (its public key) via DCR; the demo signs
-#   with the matching private key. No browser needed — a signed request object is
-#   accepted headlessly, and the 302 to /login IS the success signal.
+#   The client registers an inline JWKS (its public key) and its request_uris via
+#   DCR; the demo signs with the matching private key. No browser needed — a signed
+#   request object is accepted headlessly, and the 302 to /login IS the success signal.
 # Usage: pwsh -File demo_jar_request_object.ps1
 
 $BASE = if ($env:IDENTITY_BASE) { $env:IDENTITY_BASE } else { "https://127.0.0.1:5002" }
@@ -87,6 +89,11 @@ $kid = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $jwk = [ordered]@{ kty='RSA'; use='sig'; alg='RS256'; kid=$kid; n=(B64U $p.Modulus); e=(B64U $p.Exponent) }
 $jwks = @{ keys = @($jwk) }
 
+# The address step 3b serves its request object from. A request_uri is fetched only when it equals one of the
+# client's registered request_uris (OIDC Dynamic Client Registration 1.0 §2), so the client registers it here.
+$RO_PORT = 39217
+$RO_URI  = "http://127.0.0.1:$RO_PORT/ro"
+
 $reg = Invoke-RestMethod -Method Post "$BASE/connect/register" -Headers $DCR_AUTH -ContentType 'application/json' -Body (@{
     client_name                = "jar-demo"
     redirect_uris              = @($REDIRECT)
@@ -95,9 +102,11 @@ $reg = Invoke-RestMethod -Method Post "$BASE/connect/register" -Headers $DCR_AUT
     scope                      = "openid profile email"
     token_endpoint_auth_method = "private_key_jwt"
     jwks                       = $jwks
+    request_uris               = @($RO_URI)
 } | ConvertTo-Json -Depth 8)
 $cid = $reg.client_id
 Assert "client registered with inline JWKS" (-not [string]::IsNullOrEmpty($cid))
+Assert "registration answers the registered request_uris" (@($reg.request_uris) -contains $RO_URI) "got: $($reg.request_uris -join ', ')"
 
 # Signs a request object (RS256) for this client with the matching private key.
 function New-RequestObject([hashtable]$Claims, [string]$Alg = 'RS256', [System.Security.Cryptography.RSA]$Key = $rsa) {
@@ -134,12 +143,11 @@ Assert "signed parameters are authoritative, outer ignored" ($null -eq $err) "er
 
 # ── 3b. request_uri (by reference) — the server fetches the signed object ───────
 Write-Host "`n=== [3b] request_uri (by reference) → fetched + accepted ===" -ForegroundColor Cyan
-# Host the signed request object on a throwaway HTTP listener; hand the server its URL.
-# The server fetches it (SSRF-guarded; dev profile allows loopback) and validates it.
+# Host the signed request object on a throwaway HTTP listener at the registered address; hand the server its URL.
+# The server fetches it (SSRF-guarded; the development context allows loopback and plain http) and validates it.
 $roUri = New-RequestObject @{ response_type='code'; scope='openid profile'; redirect_uri=$REDIRECT; state='s3b' }
 $listener = [System.Net.HttpListener]::new()
-$port = 39217
-$listener.Prefixes.Add("http://127.0.0.1:$port/")
+$listener.Prefixes.Add("http://127.0.0.1:$RO_PORT/")
 $listener.Start()
 $serveJob = Start-ThreadJob -ScriptBlock {
     param($l, $jwt)
@@ -150,13 +158,21 @@ $serveJob = Start-ThreadJob -ScriptBlock {
     $ctx.Response.Close()
 } -ArgumentList $listener, $roUri
 try {
-    $err = Invoke-Authorize @{ client_id=$cid; request_uri="http://127.0.0.1:$port/ro" }
+    $err = Invoke-Authorize @{ client_id=$cid; request_uri=$RO_URI }
     Assert "authorize fetched and accepted the request_uri object" ($null -eq $err) "error: $err"
 } finally {
+    # Stop the listener first: when the server did not fetch, the job is still blocked in GetContext(), and only
+    # Stop() releases it. Removing the job before that waits for the blocked thread for ever.
+    $serveJob | Wait-Job -Timeout 5 | Out-Null
+    $listener.Stop(); $listener.Close()
     $serveJob | Wait-Job -Timeout 5 | Out-Null
     $serveJob | Remove-Job -Force -EA SilentlyContinue
-    $listener.Stop(); $listener.Close()
 }
+
+# ── 3c. a request_uri the client did not register is refused, never fetched ───
+Write-Host "`n=== [3c] unregistered request_uri → refused ===" -ForegroundColor Cyan
+$err = Invoke-Authorize @{ client_id=$cid; request_uri="http://127.0.0.1:$RO_PORT/other" }
+Assert "unregistered request_uri refused with invalid_request_uri" ($err -eq 'invalid_request_uri') "got: $err"
 # NB: the SSRF guard (refusing a request_uri that resolves to an internal address) is NOT probed
 # here — this dev profile sets RequestUriAllowPrivateNetworkTargets=true so the loopback listener
 # above is reachable, which by definition disables the guard. It is covered by the unit test

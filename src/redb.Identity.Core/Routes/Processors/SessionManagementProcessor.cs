@@ -4,6 +4,7 @@ using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
 using redb.Route.RedbCore.Extensions;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -48,7 +49,7 @@ internal sealed class SessionManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -75,12 +76,12 @@ internal sealed class SessionManagementProcessor : IProcessor
         var (items, total) = await session.ListAllActiveAsync(offset, count, ct);
         var loginLookup = await ResolveLoginsAsync(redb, items.Select(s => s.UserId), ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new Dictionary<string, object?>
+        exchange.Out.Body = new SessionPage
         {
-            ["items"] = items.Select(s => Map(s, loginLookup)).ToList(),
-            ["total"] = total,
-            ["offset"] = offset,
-            ["count"] = count
+            Items = items.Select(s => Map(s, loginLookup)).ToList(),
+            Total = total,
+            Offset = offset,
+            Count = count
         };
     }
 
@@ -131,7 +132,7 @@ internal sealed class SessionManagementProcessor : IProcessor
             ?? throw new InvalidOperationException("sessionId is required");
         var revoked = await session.RevokeAsync(sessionId, ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new Dictionary<string, object?> { ["success"] = true, ["revoked"] = revoked };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.SessionRevoked;
         exchange.Properties["identity-event-data"] = new { SessionId = sessionId };
     }
@@ -144,12 +145,10 @@ internal sealed class SessionManagementProcessor : IProcessor
         {
             var preview = await session.PreviewRevokeAllAsync(userId, ct);
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new Dictionary<string, object?>
+            exchange.Out.Body = new SessionRevokePreview
             {
-                ["success"] = true,
-                ["dryRun"] = true,
-                ["wouldRevoke"] = preview.Count,
-                ["sampleSessionIds"] = preview.SampleSessionIds
+                WouldRevoke = preview.Count,
+                SampleSessionIds = preview.SampleSessionIds
             };
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.AllSessionsRevocationPreviewed;
             exchange.Properties["identity-event-data"] = new { UserId = userId, WouldRevoke = preview.Count };
@@ -158,7 +157,7 @@ internal sealed class SessionManagementProcessor : IProcessor
 
         var revoked = await session.RevokeAllAsync(userId, ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new Dictionary<string, object?> { ["success"] = true, ["revoked"] = revoked };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.AllSessionsRevoked;
         exchange.Properties["identity-event-data"] = new { UserId = userId };
     }
@@ -186,7 +185,7 @@ internal sealed class SessionManagementProcessor : IProcessor
         var userId = IdentityProcessorHelpers.ExtractRequiredLong(exchange, "userId");
         var revoked = await session.LogoutAsync(userId, ct);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new Dictionary<string, object?> { ["success"] = true, ["sessionsRevoked"] = revoked };
+        exchange.Out.Body = new SuccessResponse { SessionsRevoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.UserLoggedOut;
         exchange.Properties["identity-event-data"] = new { UserId = userId };
     }

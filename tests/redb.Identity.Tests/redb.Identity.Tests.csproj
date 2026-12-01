@@ -31,7 +31,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\redb.Identity.Client\redb.Identity.Client.csproj" />
     <ProjectReference Include="..\..\src\redb.Identity.Core\redb.Identity.Core.csproj" />
+    <ProjectReference Include="..\..\src\redb.Identity.Core.Module\redb.Identity.Core.Module.csproj" />
     <ProjectReference Include="..\..\src\redb.Identity.Grpc\redb.Identity.Grpc.csproj" />
     <ProjectReference Include="..\..\src\redb.Identity.Http\redb.Identity.Http.csproj" />
     <ProjectReference Include="..\..\src\redb.Identity.Ldap\redb.Identity.Ldap.csproj" />

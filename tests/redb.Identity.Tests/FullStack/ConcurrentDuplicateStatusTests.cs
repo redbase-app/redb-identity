@@ -46,12 +46,33 @@ public class ConcurrentDuplicateStatusTests
             enabled = false,
         }));
 
-        // A loser that arrives after the winner committed is refused by the processor's own check, which
-        // answers 400 "conflict" on this endpoint; one that was already past the check is refused by the
-        // unique key and answered 409. Both are the caller's conflict; neither may be a server error.
-        statuses.Should().OnlyContain(s => s < 500, "a duplicate is the caller's conflict, not a server failure");
-        statuses.Count(s => s is >= 200 and < 300).Should().Be(1, "exactly one caller may create the record");
-        statuses.Count(s => s is 400 or 409).Should().Be(Callers - 1, "every other caller must be refused as a conflict");
+        // A loser that arrives after the winner committed is refused by the processor's own check, one
+        // that was already past the check by the unique key. The caller sees the same 409 either way.
+        AssertOneWinnerOthersConflict(statuses);
+    }
+
+    [Fact]
+    public async Task FederationProvider_SecondCreateOfTheSameProviderId_Answers409()
+    {
+        var providerId = "dup-" + Guid.NewGuid().ToString("N")[..12];
+        object Body() => new
+        {
+            providerId,
+            kind = "oidc",
+            displayName = "Duplicate " + providerId,
+            authority = "https://idp.example.test/",
+            clientId = "dup-client",
+            clientSecret = "dup-secret",
+            enabled = false,
+        };
+
+        using var first = await _fx.Http.SendAsync(Management("/api/v1/identity/federation-providers", Body()));
+        ((int)first.StatusCode).Should().BeInRange(200, 299, await first.Content.ReadAsStringAsync());
+
+        using var second = await _fx.Http.SendAsync(Management("/api/v1/identity/federation-providers", Body()));
+        var answer = await second.Content.ReadAsStringAsync();
+        ((int)second.StatusCode).Should().Be(409, answer);
+        answer.Should().Contain("\"duplicate\"");
     }
 
     [Fact]
@@ -81,14 +102,13 @@ public class ConcurrentDuplicateStatusTests
     }
 
     [Fact]
-    public async Task Group_ConcurrentSameName_NeverAnswersServerError()
+    public async Task Group_ConcurrentSameName_OneCreated_OthersConflict()
     {
-        // A group name carries no unique key, so how many callers win is not asserted here:
-        // only that none of them is told the server failed.
+        // Group names are unique: exactly one caller creates the group, the others are told 409.
         var name = "race-group-" + Guid.NewGuid().ToString("N")[..12];
         var statuses = await SendConcurrentlyAsync(() => Management("/api/v1/identity/groups", new { name }));
 
-        statuses.Should().OnlyContain(s => s < 500, "a duplicate is the caller's conflict, not a server failure");
+        AssertOneWinnerOthersConflict(statuses);
     }
 
     private HttpRequestMessage Management(string path, object body)

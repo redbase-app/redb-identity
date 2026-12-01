@@ -33,6 +33,8 @@ public static class RedbRouteOpenIddictServerBuilderExtensions
         ExtractClientCredentialsHandler.Descriptor,
         ExtractIntrospectionClientCredentialsHandler.Descriptor,
         ExtractRevocationClientCredentialsHandler.Descriptor,
+        ExtractDeviceClientCredentialsHandler.Descriptor,
+        ExtractPushedAuthorizationClientCredentialsHandler.Descriptor,
 
         // Apply handlers
         ApplyTokenResponseHandler.Descriptor,
@@ -126,6 +128,9 @@ public static class RedbRouteOpenIddictServerBuilderExtensions
         // Z7 (RFC 9101): JAR \u2014 replaces OpenIddict's built-in rejection of 'request' /
         // 'request_uri' (removed in RedbRouteOpenIddictServerConfiguration).
         ValidateRequestObjectHandler.Descriptor,
+
+        // RFC 7523: one bounded refresh of a jwks_uri key set when a client assertion names an unknown kid.
+        RefreshClientAssertionKeysHandler.Descriptor,
 
         // RFC 8707: 'resource' must be listed by a scope. Takes the slot of OpenIddict's static
         // resource check, which AddRedbIdentityServer turns off (DisableResourceValidation).

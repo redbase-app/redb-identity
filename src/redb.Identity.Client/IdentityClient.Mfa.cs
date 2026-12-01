@@ -11,8 +11,8 @@ public partial interface IIdentityClient
     // ── TOTP ──
     /// <summary>Begin TOTP setup for a user (admin). Returns QR/secret.</summary>
     Task<JsonElement> SetupUserTotpAsync(long userId, string username, CancellationToken ct = default);
-    /// <summary>Confirm TOTP setup with a verification code (admin).</summary>
-    Task<JsonElement> ConfirmUserTotpAsync(long userId, string code, CancellationToken ct = default);
+    /// <summary>Confirm TOTP setup (admin) with the first code and the <c>setup_token</c> of the setup answer.</summary>
+    Task<JsonElement> ConfirmUserTotpAsync(long userId, string code, string setupToken, CancellationToken ct = default);
     /// <summary>Disable TOTP for a user (admin).</summary>
     Task<JsonElement> DisableUserTotpAsync(long userId, CancellationToken ct = default);
 
@@ -31,8 +31,8 @@ public partial interface IIdentityClient
     // ── Email ──
     /// <summary>Begin Email OTP setup for a user (admin).</summary>
     Task<JsonElement> SetupUserEmailAsync(long userId, string username, string destination, CancellationToken ct = default);
-    /// <summary>Confirm Email OTP setup (admin).</summary>
-    Task<JsonElement> ConfirmUserEmailAsync(long userId, string code, string? mfaState = null, CancellationToken ct = default);
+    /// <summary>Confirm Email OTP setup (admin) with the code from the e-mail and the <c>mfa_state</c> and <c>setup_token</c> the setup call returned.</summary>
+    Task<JsonElement> ConfirmUserEmailAsync(long userId, string code, string mfaState, string setupToken, CancellationToken ct = default);
     /// <summary>Disable Email OTP for a user (admin).</summary>
     Task<JsonElement> DisableUserEmailAsync(long userId, CancellationToken ct = default);
 }
@@ -55,9 +55,9 @@ public sealed partial class IdentityClient
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);
     }
 
-    public async Task<JsonElement> ConfirmUserTotpAsync(long userId, string code, CancellationToken ct = default)
+    public async Task<JsonElement> ConfirmUserTotpAsync(long userId, string code, string setupToken, CancellationToken ct = default)
     {
-        var body = new { userId, code };
+        var body = new { userId, code, setupToken };
         using var resp = await _http.PostAsJsonAsync($"{MfaAdminBase}/totp/confirm", body, _json, ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);
     }
@@ -105,9 +105,9 @@ public sealed partial class IdentityClient
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);
     }
 
-    public async Task<JsonElement> ConfirmUserEmailAsync(long userId, string code, string? mfaState = null, CancellationToken ct = default)
+    public async Task<JsonElement> ConfirmUserEmailAsync(long userId, string code, string mfaState, string setupToken, CancellationToken ct = default)
     {
-        var body = new { userId, code, mfaState };
+        var body = new { userId, code, mfaState, setupToken };
         using var resp = await _http.PostAsJsonAsync($"{MfaAdminBase}/email/confirm", body, _json, ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);
     }

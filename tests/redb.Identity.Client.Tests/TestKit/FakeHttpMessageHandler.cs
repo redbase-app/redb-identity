@@ -24,6 +24,9 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
     {
     }
 
+    /// <summary>Answers a request with this handler's responder, without recording it.</summary>
+    public Task<HttpResponseMessage> SendForTest(HttpRequestMessage request) => _responder(request);
+
     public static HttpResponseMessage BuildResponse(HttpStatusCode status, string? body, string mediaType = "application/json")
     {
         var resp = new HttpResponseMessage(status);

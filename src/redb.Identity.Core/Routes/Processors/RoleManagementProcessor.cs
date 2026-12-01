@@ -183,7 +183,7 @@ internal sealed class RoleManagementProcessor : IProcessor
 
         await svc.UpdateRoleAsync(id.Value, displayName, description, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.RoleUpdated;
         exchange.Properties["identity-event-data"] = new { RoleId = id.Value };
@@ -193,11 +193,20 @@ internal sealed class RoleManagementProcessor : IProcessor
     {
         var id = ExtractLongFromBody(exchange, "id");
         if (id is null) { SetError(exchange, "validation_error", "id is required"); return; }
+
+        // A role that does not exist is "not found", not a conflict: the service reports both with
+        // one exception type, so the question is asked here before the delete.
+        if (await svc.GetRoleAsync(id.Value, ct).ConfigureAwait(false) is null)
+        {
+            SetError(exchange, "not_found", $"Role {id.Value} not found.");
+            return;
+        }
+
         try
         {
             await svc.DeleteRoleAsync(id.Value, ct).ConfigureAwait(false);
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { success = true };
+            exchange.Out.Body = new SuccessResponse();
 
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.RoleDeleted;
             exchange.Properties["identity-event-data"] = new { RoleId = id.Value };
@@ -298,7 +307,7 @@ internal sealed class RoleManagementProcessor : IProcessor
         }
         await svc.AssignUserAsync(roleId.Value, userId.Value, null, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.RoleAssignedUser;
         exchange.Properties["identity-event-data"] = new { RoleId = roleId.Value, UserId = userId.Value };
@@ -311,7 +320,7 @@ internal sealed class RoleManagementProcessor : IProcessor
         if (roleId is null || userId is null) { SetError(exchange, "validation_error", "roleId + userId required"); return; }
         await svc.UnassignUserAsync(roleId.Value, userId.Value, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
     }
 
     private async Task AssignGroup(RoleService svc, IExchange exchange, CancellationToken ct)
@@ -321,7 +330,7 @@ internal sealed class RoleManagementProcessor : IProcessor
         if (roleId is null || groupId is null) { SetError(exchange, "validation_error", "roleId + groupId required"); return; }
         await svc.AssignGroupAsync(roleId.Value, groupId.Value, null, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
     }
 
     private async Task UnassignGroup(RoleService svc, IExchange exchange, CancellationToken ct)
@@ -331,7 +340,7 @@ internal sealed class RoleManagementProcessor : IProcessor
         if (roleId is null || groupId is null) { SetError(exchange, "validation_error", "roleId + groupId required"); return; }
         await svc.UnassignGroupAsync(roleId.Value, groupId.Value, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
     }
 
     // ── Scope attachments ──────────────────────────────────────
@@ -377,7 +386,7 @@ internal sealed class RoleManagementProcessor : IProcessor
 
         await svc.AttachScopeAsync(roleId.Value, scopeId.Value, null, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.RoleScopeAttached;
         exchange.Properties["identity-event-data"] = new { RoleId = roleId.Value, ScopeId = scopeId.Value };
@@ -390,7 +399,7 @@ internal sealed class RoleManagementProcessor : IProcessor
         if (roleId is null || scopeId is null) { SetError(exchange, "validation_error", "roleId + scopeId required"); return; }
         await svc.DetachScopeAsync(roleId.Value, scopeId.Value, ct).ConfigureAwait(false);
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
     }
 
     // ── Helpers ─────────────────────────────────────────────────
@@ -436,6 +445,6 @@ internal sealed class RoleManagementProcessor : IProcessor
     private static void SetError(IExchange exchange, string code, string description)
     {
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { error = code, error_description = description };
+        exchange.Out.Body = new ErrorResponse { Error = code, ErrorDescription = description };
     }
 }

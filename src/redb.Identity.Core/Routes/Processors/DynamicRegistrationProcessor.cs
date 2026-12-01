@@ -209,11 +209,34 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
             }
         }
 
+        if (request.RequestUris is { Length: > 0 })
+        {
+            var uriErr = IdentityProcessorHelpers.ValidateRequestUris(request.RequestUris);
+            if (uriErr is not null)
+            {
+                SetError(exchange, "invalid_client_metadata", uriErr);
+                return;
+            }
+        }
+
         // Determine client type from token_endpoint_auth_method (RFC 7591 §2)
         var authMethod = request.TokenEndpointAuthMethod ?? "client_secret_basic";
         string clientType;
         string? plainSecret = null;
-        string? jwksJson = null;
+        var (keysError, keys) = await DcrClientMetadata.ReadKeysAsync(request, _options.ClientKeys, ct).ConfigureAwait(false);
+        if (keysError is not null)
+        {
+            SetError(exchange, "invalid_client_metadata", keysError);
+            return;
+        }
+        var jwksJson = keys.JwksJson;
+
+        var algError = DcrClientMetadata.ValidateRequestObjectSigningAlg(request.RequestObjectSigningAlg, _options.Jar);
+        if (algError is not null)
+        {
+            SetError(exchange, "invalid_client_metadata", algError);
+            return;
+        }
 
         if (authMethod == "none")
         {
@@ -231,34 +254,12 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
             // do NOT carry a server-issued client_secret.
             clientType = "confidential";
 
-            // RFC 7591 §2 requires `jwks` OR `jwks_uri` for private_key_jwt; we currently
-            // only support the inline `jwks` shape (jwks_uri would need an HTTP fetch +
-            // periodic refresh, deferred to a follow-up). The JWKS is stored verbatim and
-            // consulted by OpenIddict when validating the JWT-bearer client assertion
-            // signature (IOpenIddictApplicationStore.GetJsonWebKeySetAsync).
-            if (request.JsonWebKeySet is null)
+            // RFC 7591 §2: the client publishes its keys as `jwks` or at `jwks_uri` (read above for every
+            // auth method). The store hands either to OpenIddict when it verifies the client assertion.
+            if (keys.JwksJson is null && keys.JwksUri is null)
             {
                 SetError(exchange, "invalid_client_metadata",
-                    "private_key_jwt requires `jwks` (inline JSON Web Key Set with the client's public keys).");
-                return;
-            }
-            try
-            {
-                var raw = request.JsonWebKeySet.Value.GetRawText();
-                // Sanity: must parse as a JWKS with a `keys` array.
-                var probe = Microsoft.IdentityModel.Tokens.JsonWebKeySet.Create(raw);
-                if (probe.Keys.Count == 0)
-                {
-                    SetError(exchange, "invalid_client_metadata",
-                        "`jwks` must contain at least one public key in `keys`.");
-                    return;
-                }
-                jwksJson = raw;
-            }
-            catch (Exception ex)
-            {
-                SetError(exchange, "invalid_client_metadata",
-                    $"`jwks` is not a valid JSON Web Key Set: {ex.Message}");
+                    "private_key_jwt requires `jwks` or `jwks_uri` with the client's public keys.");
                 return;
             }
         }
@@ -390,6 +391,16 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
         if (request.ChangeEmailUris is { Length: > 0 })
             app.Props.ChangeEmailUris = request.ChangeEmailUris;
 
+        // OIDC DCR §2 request_uris: the JAR request_uri values this client may use, matched exactly.
+        if (request.RequestUris is { Length: > 0 })
+            app.Props.RequestUris = request.RequestUris.Distinct(StringComparer.Ordinal).ToArray();
+
+        // RFC 7591 §2 jwks_uri and OIDC DCR §2 request_object_signing_alg, as read above.
+        if (keys.JwksUri is not null)
+            app.Props.JwksUri = keys.JwksUri;
+        if (request.RequestObjectSigningAlg is not null)
+            app.Props.RequestObjectSigningAlg = request.RequestObjectSigningAlg;
+
         var swCreate = Stopwatch.StartNew();
         if (localSecret is not null)
             await manager.CreateAsync(app, localSecret, ct).ConfigureAwait(false);
@@ -431,15 +442,17 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
             SoftwareVersion = request.SoftwareVersion,
             ApplicationType = applicationType,
             PostLogoutRedirectUris = request.PostLogoutRedirectUris,
-            // Only what was stored: the inline set is stored for private_key_jwt; a jwks_uri sent here is not
-            // stored by this version, so it is not answered either.
+            // Only what was stored: the inline set (stored for every auth method) and the address.
             JsonWebKeySet = jwksJson is not null ? request.JsonWebKeySet : null,
+            JsonWebKeySetUri = app.Props.JwksUri,
+            RequestObjectSigningAlg = app.Props.RequestObjectSigningAlg,
             RegistrationAccessToken = registrationAccessToken,
             RegistrationClientUri = registrationClientUri,
             RequirePushedAuthorizationRequests = request.RequirePushedAuthorizationRequests,
             PasswordResetUris = app.Props.PasswordResetUris,
             EmailVerifyUris = app.Props.EmailVerifyUris,
-            ChangeEmailUris = app.Props.ChangeEmailUris
+            ChangeEmailUris = app.Props.ChangeEmailUris,
+            RequestUris = app.Props.RequestUris
         };
 
         exchange.Out ??= new redb.Route.Core.Message();

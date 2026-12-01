@@ -25,10 +25,15 @@ public sealed partial class IdentityClient : IIdentityClient
     private readonly IdentityClientOptions _opts;
     private readonly JsonSerializerOptions _json;
 
+    // Protocol addresses (token, introspection, revocation, userinfo, discovery, JWKS) come from here, not from
+    // BaseUrl: see IdentityClientOptions.Authority.
+    private readonly AuthorityDiscovery _discovery;
+
     public IdentityClient(HttpClient http, IOptions<IdentityClientOptions> opts)
     {
         _http = http;
         _opts = opts.Value;
+        _discovery = new AuthorityDiscovery(http, _opts.Authority, ServiceCollectionExtensions.AuthorityOption);
         _json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             PropertyNameCaseInsensitive = true,

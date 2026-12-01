@@ -38,6 +38,12 @@ public class ChangeEmailTokenProps
     /// </summary>
     public string TokenHash { get; set; } = "";
 
+    /// <summary>
+    /// Id of the pepper <see cref="TokenHash"/> was made with (<see cref="Services.RecoveryCodePepperProvider.ComputeId"/>).
+    /// Null on rows written before 4.8.0: those are checked with the current pepper, then the previous ones.
+    /// </summary>
+    public string? PepperId { get; set; }
+
     /// <summary>Issue timestamp (UTC).</summary>
     public DateTimeOffset IssuedAt { get; set; }
 

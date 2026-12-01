@@ -122,6 +122,12 @@ public sealed class IdentityScimBulkOptions
 public class HttpTransportOptions
 {
     /// <summary>
+    /// Bind address of the public and management listeners. Default <c>0.0.0.0</c> (every interface);
+    /// <c>127.0.0.1</c> keeps them on the loopback, for a host behind a local reverse proxy.
+    /// </summary>
+    public string Host { get; set; } = "0.0.0.0";
+
+    /// <summary>
     /// Port for public OIDC endpoints (<c>/connect/*</c>, <c>/.well-known/*</c>).
     /// Default: <c>8080</c>.
     /// </summary>

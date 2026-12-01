@@ -51,15 +51,17 @@ public sealed class DynamicRegistrationRequest
     /// <c>private_key_jwt</c> client authentication (RFC 7523). Required when
     /// <see cref="TokenEndpointAuthMethod"/> is <c>private_key_jwt</c> and
     /// <see cref="JsonWebKeySetUri"/> is not provided. Stored verbatim and consulted
-    /// when verifying the JWT-bearer client assertion signature.
+    /// when verifying the client assertion (RFC 7523) and request objects (RFC 9101). Accepted for every
+    /// <see cref="TokenEndpointAuthMethod"/>; must not be sent together with <see cref="JsonWebKeySetUri"/>.
     /// </summary>
     [JsonPropertyName("jwks")]
     public System.Text.Json.JsonElement? JsonWebKeySet { get; set; }
 
     /// <summary>
     /// RFC 7591 §2 — URL referencing the client's JSON Web Key Set. The server
-    /// MUST NOT host both <c>jwks</c> and <c>jwks_uri</c>. Optional alternative
-    /// to <see cref="JsonWebKeySet"/> for <c>private_key_jwt</c> clients.
+    /// MUST NOT host both <c>jwks</c> and <c>jwks_uri</c>. The keys published there are fetched and
+    /// cached (<c>ClientKeys.CacheLifetime</c>, <c>ClientKeys.MinimumRefreshInterval</c>) to verify client assertions
+    /// and request objects. Accepted for every <see cref="TokenEndpointAuthMethod"/>.
     /// </summary>
     [JsonPropertyName("jwks_uri")]
     public string? JsonWebKeySetUri { get; set; }
@@ -117,4 +119,18 @@ public sealed class DynamicRegistrationRequest
     /// </summary>
     [JsonPropertyName("change_email_uris")]
     public string[]? ChangeEmailUris { get; set; }
+
+    /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2 <c>request_uris</c>: the addresses this client may pass as JAR
+    /// <c>request_uri</c>, matched exactly (whole value, fragment included).
+    /// </summary>
+    [JsonPropertyName("request_uris")]
+    public string[]? RequestUris { get; set; }
+
+    /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2 <c>request_object_signing_alg</c>: the algorithm this client signs
+    /// request objects with. One of the server's <c>request_object_signing_alg_values_supported</c>.
+    /// </summary>
+    [JsonPropertyName("request_object_signing_alg")]
+    public string? RequestObjectSigningAlg { get; set; }
 }

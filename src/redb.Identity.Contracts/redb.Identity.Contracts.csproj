@@ -13,8 +13,12 @@
     <None Include="Protos/*.proto" Pack="true" PackagePath="content/Protos/;contentFiles/any/any/Protos/" />
   </ItemGroup>
 
+  <!-- Common/Base64Canonical is shared by the projects that decode client-supplied base64. -->
   <ItemGroup>
-    <PackageReference Include="System.Text.Json" />
+    <InternalsVisibleTo Include="redb.Identity.Core" />
+    <InternalsVisibleTo Include="redb.Identity.Http" />
+    <InternalsVisibleTo Include="redb.Identity.Soap" />
+    <InternalsVisibleTo Include="redb.Identity.Tests" />
   </ItemGroup>
 
 </Project>

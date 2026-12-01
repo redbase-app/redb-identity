@@ -31,32 +31,19 @@ public static class InitRoute
         if (!context.HasComponent("grpc"))
             context.AddComponent(new GrpcComponent());
 
-        // Two boot paths, mirroring Core and the HTTP facade:
-        //   1. Test fixtures / programmatic embedding — the host pre-registers
-        //      IConfigureOptions<IdentityGrpcTransportOptions> on the root container.
-        //   2. Tsak.Worker .tpkg loading — the host root knows nothing about this facade, so the binder
-        //      reads "IdentityTransport" from the merged context configuration and the module host builds
-        //      a child ServiceProvider.
+        // One boot path, in a Tsak worker and in a host of its own alike: the binder reads
+        // "IdentityTransport" from the context's configuration and the module host builds a child
+        // ServiceProvider for this facade.
         var hostSp = context.GetServiceProvider()
                      ?? throw new InvalidOperationException(
                          "IServiceProvider not available on IRouteContext. " +
                          "Ensure the Identity gRPC module is loaded after DI is configured.");
 
-        var hostHasGrpc = hostSp.GetServices<IConfigureOptions<IdentityGrpcTransportOptions>>().Any();
-
-        IServiceProvider grpcSp;
-        if (hostHasGrpc)
-        {
-            grpcSp = hostSp;
-        }
-        else
-        {
-            var bound = IdentityGrpcConfigBinder.Bind(context);
-            var childSp = IdentityGrpcModuleHost.Build(context, bound);
-            // Ensure the child container outlives the routes but dies with the context.
-            context.AddLifecycleListener(new GrpcChildHostDisposeListener(childSp));
-            grpcSp = childSp;
-        }
+        var bound = IdentityGrpcConfigBinder.Bind(context);
+        var childSp = IdentityGrpcModuleHost.Build(context, bound);
+        // Ensure the child container outlives the routes but dies with the context.
+        context.AddLifecycleListener(new GrpcChildHostDisposeListener(childSp));
+        IServiceProvider grpcSp = childSp;
 
         var options = grpcSp.GetRequiredService<IOptions<IdentityGrpcTransportOptions>>();
 

@@ -31,13 +31,13 @@ public sealed class MfaAdminClientTests
     }
 
     [Fact]
-    public async Task ConfirmUserTotp_POST_with_userId_code()
+    public async Task ConfirmUserTotp_POST_with_userId_code_and_setup_token()
     {
         var fx = new IdentityClientFixture(HttpStatusCode.OK, "{\"success\":true}");
-        await fx.Client.ConfirmUserTotpAsync(42, "123456");
+        await fx.Client.ConfirmUserTotpAsync(42, "123456", "setup-x");
         fx.Handler.Requests.Single().Method.Should().Be(HttpMethod.Post);
         fx.Handler.Requests.Single().RequestUri!.AbsolutePath.Should().Be($"{Base}/totp/confirm");
-        fx.Handler.RequestBodies[0].Should().Contain("\"code\":\"123456\"");
+        fx.Handler.RequestBodies[0].Should().Contain("\"code\":\"123456\"").And.Contain("\"setupToken\":\"setup-x\"");
     }
 
     [Fact]
@@ -105,8 +105,10 @@ public sealed class MfaAdminClientTests
     public async Task ConfirmUserEmail_POST()
     {
         var fx = new IdentityClientFixture(HttpStatusCode.OK, "{\"success\":true}");
-        await fx.Client.ConfirmUserEmailAsync(42, "123456");
+        await fx.Client.ConfirmUserEmailAsync(42, "123456", "state-x", "setup-x");
         fx.Handler.Requests.Single().RequestUri!.AbsolutePath.Should().Be($"{Base}/email/confirm");
+        fx.Handler.RequestBodies[0].Should().Contain("\"code\":\"123456\"").And.Contain("\"mfaState\":\"state-x\"")
+            .And.Contain("\"setupToken\":\"setup-x\"");
     }
 
     [Fact]

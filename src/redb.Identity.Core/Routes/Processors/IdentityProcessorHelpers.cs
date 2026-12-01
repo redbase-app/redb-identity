@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Models.Entities;
 using redb.Core.Security;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Core.Configuration;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Module;
@@ -70,7 +71,7 @@ internal static partial class IdentityProcessorHelpers
     public static void SetError(IExchange exchange, string error, string description)
     {
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { error, error_description = description };
+        exchange.Out.Body = new ErrorResponse { Error = error, ErrorDescription = description };
     }
 
     // ── Validation helpers (return error message or null) ──
@@ -455,8 +456,39 @@ internal static partial class IdentityProcessorHelpers
             : $"The back-channel logout URI is not accepted: {Services.OutboundUrlGuard.Describe(rejection)}";
     }
 
-    /// <summary>At most this many characters in a back-channel logout URI.</summary>
+    /// <summary>At most this many <c>request_uris</c> per client.</summary>
+    public const int MaxRequestUris = 20;
+
+    /// <summary>At most this many characters per <c>request_uris</c> value.</summary>
     public const int MaxRequestUriLength = 2048;
+
+    /// <summary>
+    /// Validates a client's registered <c>request_uris</c> (OIDC Dynamic Client Registration 1.0 §2): absolute
+    /// <c>http</c> or <c>https</c> URIs without user info or wildcards, at most <see cref="MaxRequestUris"/> values of
+    /// at most <see cref="MaxRequestUriLength"/> characters. A fragment is allowed: the standard puts the base64url
+    /// SHA-256 of the request object there. Whether <c>http</c> may be fetched is decided at fetch time by
+    /// <c>Jar.RequestUriRequireHttps</c>. Returns the error text, or null when the list is valid.
+    /// </summary>
+    public static string? ValidateRequestUris(IReadOnlyCollection<string>? uris)
+    {
+        if (uris is null) return null;
+        if (uris.Count > MaxRequestUris)
+            return $"At most {MaxRequestUris} request URIs are allowed";
+        foreach (var u in uris)
+        {
+            if (string.IsNullOrEmpty(u) || u.Length > MaxRequestUriLength)
+                return $"A request URI must have 1 to {MaxRequestUriLength} characters";
+            if (!Uri.TryCreate(u, UriKind.Absolute, out var parsed) || !Uri.IsWellFormedUriString(u, UriKind.Absolute))
+                return $"Invalid request URI format: {u}";
+            if (parsed.Scheme is not ("https" or "http"))
+                return $"A request URI must use https or http: {u}";
+            if (parsed.UserInfo.Length > 0)
+                return $"User info is not allowed in a request URI: {u}";
+            if (u.Contains('*'))
+                return $"Wildcards are not allowed in a request URI: {u}";
+        }
+        return null;
+    }
 
     public static long ExtractRequiredLong(IExchange exchange, string key)
     {

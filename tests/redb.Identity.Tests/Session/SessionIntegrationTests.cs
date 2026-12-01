@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Tests.Infrastructure;
 using Xunit;
@@ -81,11 +82,10 @@ public class SessionIntegrationTests
             new Dictionary<string, object?> { ["userId"] = userId },
             new Dictionary<string, object?> { ["operation"] = "revoke-all" });
 
-        var revokeResponse = (Dictionary<string, object?>)revokeExchange.Out!.Body!;
-        revokeResponse.Should().ContainKey("success");
-        ((bool)revokeResponse["success"]!).Should().BeTrue();
+        var revokeResponse = revokeExchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        revokeResponse.Success.Should().BeTrue();
 
-        var revoked = Convert.ToInt32(revokeResponse["revoked"]);
+        var revoked = revokeResponse.Revoked!.Value;
         revoked.Should().BeGreaterThanOrEqualTo(1);
         _output.WriteLine($"Revoked {revoked} sessions");
 
@@ -113,11 +113,10 @@ public class SessionIntegrationTests
             new Dictionary<string, object?> { ["userId"] = userId },
             new Dictionary<string, object?> { ["operation"] = "logout" });
 
-        var logoutResponse = (Dictionary<string, object?>)logoutExchange.Out!.Body!;
-        logoutResponse.Should().ContainKey("success");
-        ((bool)logoutResponse["success"]!).Should().BeTrue();
+        var logoutResponse = logoutExchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        logoutResponse.Success.Should().BeTrue();
 
-        _output.WriteLine($"Logged out. Sessions revoked: {logoutResponse["sessionsRevoked"]}");
+        _output.WriteLine($"Logged out. Sessions revoked: {logoutResponse.SessionsRevoked}");
 
         // Sessions should be empty
         var listExchange = await _fx.RequestWithHeaders(IdentityEndpoints.ManageSessions,

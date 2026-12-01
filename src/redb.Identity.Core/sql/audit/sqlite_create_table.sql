@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS identity_audit_log (
     user_id      INTEGER,
     login        TEXT,
     client_id    TEXT,
+    actor_subject TEXT,
     ip_address   TEXT,
     user_agent   TEXT,
     details      TEXT,

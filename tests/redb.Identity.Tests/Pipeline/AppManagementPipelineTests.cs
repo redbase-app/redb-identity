@@ -54,8 +54,8 @@ public class AppManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "create" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.In.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -98,6 +98,8 @@ public class AppManagementPipelineTests
     [Fact]
     public async Task DeleteApp_ThroughPipeline_ReturnsSuccess()
     {
+        // The delete looks the record up first; it exists and is of this resource.
+        _fixture.Redb.LoadAsync<ApplicationProps>(55).Returns(new RedbObject<ApplicationProps>(new ApplicationProps()) { id = 55 });
         _fixture.Redb.DeleteAsync(55).Returns(true);
         // The delete revokes the client's tokens first; this client has none.
         MockRedbQuery.Setup(_fixture.Redb, new List<RedbObject<TokenProps>>());
@@ -108,8 +110,8 @@ public class AppManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "delete" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.In.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
     }
 
     [Fact]
@@ -121,7 +123,7 @@ public class AppManagementPipelineTests
             new Dictionary<string, object?> { ["operation"] = "nuke" });
 
         exchange.Exception.Should().BeNull();
-        var body = (dynamic)exchange.In.Body!;
-        ((string)body.error).Should().Be("invalid_operation");
+        var body = exchange.In.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("invalid_operation");
     }
 }

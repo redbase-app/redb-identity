@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using redb.Identity.Core.Models;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Services;
 
@@ -63,7 +64,7 @@ public sealed class MfaSetupTokenProtector
         if (string.IsNullOrEmpty(token)) return null;
         try
         {
-            var bytes = Convert.FromBase64String(token);
+            var bytes = Base64Canonical.Decode(token);
             var json = _protector.Unprotect(bytes);
             var payload = JsonSerializer.Deserialize<MfaSetupTokenPayload>(json);
             if (payload is null || payload.UserId <= 0 || string.IsNullOrEmpty(payload.MethodId))

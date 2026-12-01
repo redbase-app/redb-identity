@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using redb.Core;
 using redb.Core.Models.Entities;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Core.Configuration;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Routes.Processors;
@@ -22,8 +23,6 @@ public class IdempotencyRecordCleanupTests
 
     public IdempotencyRecordCleanupTests(ProductionHttpFixture fx) => _fx = fx;
 
-    private static System.Text.Json.JsonElement Json(object? body) => System.Text.Json.JsonSerializer.SerializeToElement(body);
-
     [Fact]
     public async Task Expired_records_go_batch_after_batch_and_live_ones_stay()
     {
@@ -35,7 +34,7 @@ public class IdempotencyRecordCleanupTests
 
         var result = await RunAsync(batchSize: 2, dryRun: false);
 
-        Json(result).GetProperty("prunedIdempotencyRecords").GetInt32()
+        result.Should().BeOfType<IdempotencyRecordPruneResult>().Subject.PrunedIdempotencyRecords
             .Should().BeGreaterThanOrEqualTo(5, "five expired records of this test, in three batches of two");
         (await KeysLeftAsync(tag)).Should().BeEquivalentTo(live);
     }
@@ -47,10 +46,10 @@ public class IdempotencyRecordCleanupTests
         await StoreAsync($"{tag}-expired-0", TimeSpan.FromMinutes(-5), """{"success":true}""");
         await StoreAsync($"{tag}-expired-1", TimeSpan.FromMinutes(-5), """{"success":true}""");
 
-        var preview = Json(await RunAsync(batchSize: 500, dryRun: true));
+        var preview = (await RunAsync(batchSize: 500, dryRun: true)).Should().BeOfType<IdempotencyRecordPrunePreview>().Subject;
 
-        preview.GetProperty("dryRun").GetBoolean().Should().BeTrue();
-        preview.GetProperty("wouldPruneIdempotencyRecords").GetInt32().Should().BeGreaterThanOrEqualTo(2);
+        preview.DryRun.Should().BeTrue();
+        preview.WouldPruneIdempotencyRecords.Should().BeGreaterThanOrEqualTo(2);
         (await KeysLeftAsync(tag)).Should().HaveCount(2, "a dry run changes nothing");
         await RunAsync(batchSize: 500, dryRun: false);
     }

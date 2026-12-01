@@ -355,8 +355,9 @@ public static class RedbIdentityServiceExtensions
                 validation.UseDataProtection();
 
                 // The token must still be valid in the store: a revoked token, or one whose client was deleted,
-                // stops working at once instead of at its expiry. One store read per validated request.
-                validation.EnableTokenEntryValidation();
+                // stops working at once instead of at its expiry. The check reads only the token's object row
+                // (its status mirror in value_bool); it takes the place of the built-in entry check, left off.
+                validation.AddEventHandler(redb.Identity.Core.OpenIddict.Handlers.ValidateTokenEntryStatusHandler.Descriptor);
 
                 // RFC 9068 §4: the OP's own resource side verifies aud. Tokens minted for an
                 // external API only (scope Resources without an identity:* scope) are
@@ -811,6 +812,15 @@ public static class RedbIdentityServiceExtensions
         // AddMeter("RedbIdentity"). Safe to register unconditionally — zero cost if no
         // exporter is wired.
         builder.Services.TryAddSingleton<redb.Identity.Core.Metrics.IdentityMetrics>();
+        // The enabled webhook subscriptions, cached for Delivery.SubscriptionCache (see WebhookSubscriptionCache).
+        builder.Services.TryAddSingleton(sp => new redb.Identity.Core.Events.WebhookSubscriptionCache(
+            sp.GetService<TimeProvider>() ?? TimeProvider.System,
+            sp.GetRequiredService<IOptions<RedbIdentityOptions>>().Value.Delivery.SubscriptionCache));
+        // The outbox backlog behind the health rule and the delivery gauges (see DeliveryBacklog).
+        builder.Services.TryAddSingleton(sp => new redb.Identity.Core.Events.DeliveryBacklog(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetService<TimeProvider>() ?? TimeProvider.System,
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<redb.Identity.Core.Events.DeliveryBacklog>()));
 
         // C12: password hashing. Register a MultiFormatPasswordHasher that hashes new
         // passwords with the configured primary algorithm (Argon2id by default) and

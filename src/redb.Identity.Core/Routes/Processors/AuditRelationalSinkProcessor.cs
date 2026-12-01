@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using redb.Core;
+using redb.Core.Query;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Core.Module;
 using redb.Route.Abstractions;
@@ -65,15 +66,6 @@ internal sealed class AuditRelationalSinkProcessor : IProcessor
             var detailsJson = GetString(headers, "details");
             var login = GetString(headers, "login") ?? ExtractLoginFromDetailsJson(detailsJson);
 
-            // @p0..@p9 — convert per dialect (Postgres → $1..$10 done by
-            // NpgsqlRedbConnection; MSSQL keeps @p0). Positional binding.
-            const string sql = """
-                INSERT INTO identity_audit_log
-                  (event_id, event_type, category, "timestamp", user_id, login, client_id, ip_address, user_agent, details)
-                VALUES
-                  (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9)
-                """;
-
             // user_id column is BIGINT. Emitters hand us a string (long.ToString())
             // for indexed seeks; parse here. Non-numeric → NULL so federated
             // pre-link events still land instead of crashing the INSERT.
@@ -89,7 +81,10 @@ internal sealed class AuditRelationalSinkProcessor : IProcessor
                         eventType, userIdRaw);
             }
 
-            await redb.Context.ExecuteAsync(sql,
+            // The statement is the dialect's (sql/events/*.sql, insert_audit), run by the event store.
+            var store = new Events.IdentityEventStore(redb, _context.GetIdentityService<ISqlDialect>(exchange));
+            await store.InsertAuditAsync(new object[]
+            {
                 (object?)eventId ?? DBNull.Value,
                 eventType,
                 (object?)category ?? DBNull.Value,
@@ -99,8 +94,9 @@ internal sealed class AuditRelationalSinkProcessor : IProcessor
                 (object?)GetString(headers, "client_id") ?? DBNull.Value,
                 (object?)GetString(headers, "ip_address") ?? DBNull.Value,
                 (object?)GetString(headers, "user_agent") ?? DBNull.Value,
-                (object?)detailsJson ?? DBNull.Value
-            ).ConfigureAwait(false);
+                (object?)detailsJson ?? DBNull.Value,
+                (object?)GetString(headers, "actor_subject") ?? DBNull.Value,
+            }, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

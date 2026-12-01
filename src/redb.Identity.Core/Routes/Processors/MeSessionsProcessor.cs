@@ -1,4 +1,5 @@
 using redb.Core.Models.Entities;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Contracts.Sessions;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Services;
@@ -163,11 +164,7 @@ internal sealed class MeSessionsProcessor : IProcessor
         }
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new Dictionary<string, object?>
-        {
-            ["success"] = true,
-            ["revoked"] = revoked
-        };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.SessionRevoked;
         exchange.Properties["identity-event-data"] = new
         {
@@ -215,11 +212,7 @@ internal sealed class MeSessionsProcessor : IProcessor
 
         var revoked = await session.RevokeAsync(sessionId, ct).ConfigureAwait(false);
         exchange.Out ??= new Message();
-        exchange.Out.Body = new Dictionary<string, object?>
-        {
-            ["success"] = true,
-            ["revoked"] = revoked
-        };
+        exchange.Out.Body = new SuccessResponse { Revoked = revoked };
         // Emit audit event via the existing WireTap on the route.
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.SessionRevoked;
         exchange.Properties["identity-event-data"] = new
@@ -251,11 +244,7 @@ internal sealed class MeSessionsProcessor : IProcessor
 
     private static void Reject(IExchange exchange, int statusCode, string error, string description)
     {
-        exchange.Out = new Message(new Dictionary<string, object?>
-        {
-            ["error"] = error,
-            ["error_description"] = description
-        });
+        exchange.Out = new Message(new ErrorResponse { Error = error, ErrorDescription = description });
         exchange.Out.Headers["redbHttp.ResponseCode"] = statusCode;
         exchange.Exception = new InvalidOperationException(description);
         exchange.ExceptionHandled = true;

@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Tokens;
 using redb.Core.Models.Entities;
 using redb.Identity.Core.Configuration;
@@ -10,13 +9,24 @@ using redb.Identity.Core.Models;
 namespace redb.Identity.Core.Services;
 
 /// <summary>
-/// Default <see cref="IClientKeyResolver"/>: inline JWKS first, then a cached fetch of the
-/// client's <c>jwks_uri</c>.
+/// Default <see cref="IClientKeyResolver"/>: the inline JWKS when the client has one, otherwise a cached fetch of
+/// the client's <c>jwks_uri</c>.
 /// <para>
-/// Caching is delegated to <see cref="ConfigurationManager{T}"/> (the same primitive
-/// <c>OidcFederatedAuthProvider</c> uses for federated OPs), one instance per URL: it keeps the
-/// document, refreshes it in the background on <see cref="ClientKeysOptions.CacheLifetime"/>, and
-/// rate-limits forced refreshes by <see cref="ClientKeysOptions.MinimumRefreshInterval"/>.
+/// The fetch can be set off by an unauthenticated caller (a client assertion or a request object naming any client),
+/// so it is bounded per address:
+/// <list type="bullet">
+///   <item>a fetched set is reused for <see cref="ClientKeysOptions.CacheLifetime"/>;</item>
+///   <item>at most one fetch is started per <see cref="ClientKeysOptions.MinimumRefreshInterval"/>, whatever asks
+///   for it (an expired cache, a forced refresh after an unknown <c>kid</c>, a retry after a failure), so a failed
+///   fetch is not retried per request;</item>
+///   <item>concurrent callers share the one fetch in flight;</item>
+///   <item>a fetch ends after <see cref="ClientKeysOptions.FetchTimeout"/> and reads at most
+///   <see cref="ClientKeysOptions.MaxDocumentBytes"/>;</item>
+///   <item><see cref="OutboundUrlGuard"/> checks the address before every fetch, since it may resolve differently
+///   from one fetch to the next.</item>
+/// </list>
+/// A failed fetch keeps the last good set until a later fetch succeeds; with none, the client has no keys and the
+/// caller refuses the request. The log names the client and the failure class, never the document.
 /// </para>
 /// </summary>
 internal sealed class ClientKeyResolver : IClientKeyResolver
@@ -24,19 +34,21 @@ internal sealed class ClientKeyResolver : IClientKeyResolver
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ClientKeysOptions _options;
     private readonly ILogger<ClientKeyResolver> _logger;
+    private readonly TimeProvider _time;
 
-    /// <summary>One manager per <c>jwks_uri</c>; they hold the cached document, so they must live
-    /// as long as this singleton rather than being rebuilt per request.</summary>
-    private readonly ConcurrentDictionary<string, ConfigurationManager<JsonWebKeySet>> _managers = new(StringComparer.Ordinal);
+    /// <summary>One entry per <c>jwks_uri</c>; they hold the cached set, so they live as long as this singleton.</summary>
+    private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
     public ClientKeyResolver(
         IHttpClientFactory httpClientFactory,
         IOptions<RedbIdentityOptions> identityOptions,
-        ILogger<ClientKeyResolver> logger)
+        ILogger<ClientKeyResolver> logger,
+        TimeProvider? timeProvider = null)
     {
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _options = identityOptions?.Value?.ClientKeys ?? throw new ArgumentNullException(nameof(identityOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     public async ValueTask<IReadOnlyCollection<SecurityKey>> GetSigningKeysAsync(
@@ -44,133 +56,171 @@ internal sealed class ClientKeyResolver : IClientKeyResolver
         bool forceRefresh = false,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(application);
-
-        // Inline wins: operator-controlled and needs no network call. Matches the contract
-        // documented on ApplicationProps.JwksUri ("prefers inline (cached) over endpoint").
-        // A CONFIGURED inline set is final even when it yields nothing — falling back to
-        // jwks_uri would hide a typo behind a working login. Only "not configured at all"
-        // continues to the endpoint.
-        var inline = ReadInlineKeys(application);
-        if (inline is not null) return inline;
-
-        var jwksUri = application.Props.JwksUri;
-        if (string.IsNullOrWhiteSpace(jwksUri)) return [];
-
-        return await FetchKeysAsync(jwksUri, application, forceRefresh, cancellationToken)
-            .ConfigureAwait(false);
+        var set = await GetJsonWebKeySetAsync(application, forceRefresh, cancellationToken).ConfigureAwait(false);
+        // Copy: a cached set may be handed out again.
+        return set?.GetSigningKeys().ToArray() ?? [];
     }
 
-    /// <summary>
-    /// Reads the inline JWKS. Returns <see langword="null"/> when the client has <b>no</b> inline
-    /// set configured (the caller may then try <c>jwks_uri</c>), and a — possibly empty —
-    /// collection when one <b>is</b> configured. The distinction is deliberate: an empty result
-    /// from a configured-but-broken set must stop the lookup, not silently reroute it.
-    /// </summary>
-    private IReadOnlyCollection<SecurityKey>? ReadInlineKeys(RedbObject<ApplicationProps> application)
+    public async ValueTask<JsonWebKeySet?> GetJsonWebKeySetAsync(
+        RedbObject<ApplicationProps> application,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
     {
-        var json = application.Props.JsonWebKeySet;
-        if (string.IsNullOrWhiteSpace(json)) return null;
+        ArgumentNullException.ThrowIfNull(application);
 
+        // Inline wins and is the only source when present: operator-controlled, no network call. A CONFIGURED inline
+        // set is final even when it yields nothing — falling back to jwks_uri would hide a typo behind a working login.
+        var json = application.Props.JsonWebKeySet;
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                return JsonWebKeySet.Create(json);
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e,
+                    "Client {ClientId} has an unparseable inline JWKS; treating it as having no keys.",
+                    application.Props.ClientId);
+                return null;
+            }
+        }
+
+        var jwksUri = application.Props.JwksUri;
+        if (string.IsNullOrWhiteSpace(jwksUri)) return null;
+
+        var added = false;
+        var entry = _entries.GetOrAdd(jwksUri, _ => { added = true; return new Entry(); });
+        if (added && _entries.Count > _options.MaxCachedKeySets) Trim(jwksUri);
+
+        Task<JsonWebKeySet?> fetch;
+        lock (entry)
+        {
+            var now = _time.GetUtcNow();
+            entry.LastUsed = now;
+            var fresh = entry.Keys is not null && now - entry.FetchedAt < _options.CacheLifetime;
+            if (fresh && !forceRefresh) return entry.Keys;
+            if (entry.InFlight is null)
+            {
+                // One fetch per interval, whatever asked for it; a failure is not retried per request.
+                if (now - entry.LastAttempt < _options.MinimumRefreshInterval) return entry.Keys;
+                entry.LastAttempt = now;
+                entry.InFlight = FetchAsync(jwksUri, application.Props.ClientId, entry);
+            }
+            fetch = entry.InFlight;
+        }
+
+        // The shared fetch has its own timeout; a caller that gives up does not cancel it for the others.
+        var result = await fetch.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (result is not null) return result;
+        lock (entry) return entry.Keys; // a failed fetch keeps the last good set
+
+    }
+
+    private async Task<JsonWebKeySet?> FetchAsync(string jwksUri, string? clientId, Entry entry)
+    {
+        await Task.Yield();
+        JsonWebKeySet? fetched = null;
         try
         {
-            var set = JsonWebKeySet.Create(json);
-            // Copy: the caller must not be able to mutate a set we may hand out again.
-            return set.GetSigningKeys().ToArray();
+            var rejection = await OutboundUrlGuard.ValidateAsync(
+                jwksUri, _options.RequireHttps, _options.AllowPrivateNetworkTargets, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (rejection != OutboundUrlGuard.Rejection.None)
+            {
+                // Refused before any socket is opened: the URL came from the client record.
+                _logger.LogWarning("Refusing to fetch jwks_uri for client {ClientId}: {Reason}.",
+                    clientId, OutboundUrlGuard.Describe(rejection));
+                return null;
+            }
+
+            var http = _httpClientFactory.CreateClient(HttpClientName);
+            http.Timeout = _options.FetchTimeout;
+            // Caps the buffered body so a hostile endpoint cannot stream an unbounded response at us.
+            http.MaxResponseContentBufferSize = _options.MaxDocumentBytes;
+            // HttpClient.Timeout cancels the request; WaitAsync bounds the wait even if a handler ignores that.
+            var document = await http.GetStringAsync(jwksUri).WaitAsync(_options.FetchTimeout).ConfigureAwait(false);
+            var set = JsonWebKeySet.Create(document);
+            // A set that verifies nothing is no better than none: keep the last good set.
+            if (set.GetSigningKeys().Count == 0)
+            {
+                _logger.LogWarning("Failed to fetch JWKS for client {ClientId}: {Failure}.", clientId, "no usable signing keys");
+                return null;
+            }
+            fetched = set;
+            return fetched;
         }
         catch (Exception e)
         {
-            // A malformed inline JWKS is an operator error on this client only — log it and let
-            // the caller treat the client as having no usable keys.
-            _logger.LogWarning(
-                e,
-                "Client {ClientId} has an unparseable inline JWKS; treating it as having no keys.",
-                application.Props.ClientId);
-            return [];
+            // Unreachable, slow, refused or malformed: no new keys. Only the class of the failure is logged.
+            _logger.LogWarning("Failed to fetch JWKS for client {ClientId}: {Failure}.", clientId, FailureClass(e));
+            return null;
+        }
+        finally
+        {
+            lock (entry)
+            {
+                if (fetched is not null)
+                {
+                    entry.Keys = fetched;
+                    entry.FetchedAt = _time.GetUtcNow();
+                }
+                entry.InFlight = null;
+            }
         }
     }
 
-    private async ValueTask<IReadOnlyCollection<SecurityKey>> FetchKeysAsync(
-        string jwksUri,
-        RedbObject<ApplicationProps> application,
-        bool forceRefresh,
-        CancellationToken cancellationToken)
+    /// <summary>
+    /// Brings the cache back to <see cref="ClientKeysOptions.MaxCachedKeySets"/>: entries whose cache lifetime has
+    /// passed (or that never got a set) go first, then the least recently used. An entry with a fetch in flight, and
+    /// the one just added, stay.
+    /// </summary>
+    private void Trim(string keep)
     {
-        var rejection = await OutboundUrlGuard.ValidateAsync(
-            jwksUri,
-            _options.RequireHttps,
-            _options.AllowPrivateNetworkTargets,
-            cancellationToken).ConfigureAwait(false);
-
-        if (rejection != OutboundUrlGuard.Rejection.None)
+        var now = _time.GetUtcNow();
+        var candidates = new List<(string Uri, bool Expired, DateTimeOffset LastUsed)>();
+        foreach (var (uri, e) in _entries)
         {
-            // Refused before any socket is opened: the URL came from the client record, so an
-            // internal target here is an SSRF attempt or a misconfiguration — never a fetch.
-            _logger.LogWarning(
-                "Refusing to fetch jwks_uri for client {ClientId}: {Reason}.",
-                application.Props.ClientId,
-                OutboundUrlGuard.Describe(rejection));
-            return [];
+            if (uri == keep) continue;
+            lock (e)
+            {
+                if (e.InFlight is not null) continue;
+                candidates.Add((uri, e.Keys is null || now - e.FetchedAt >= _options.CacheLifetime, e.LastUsed));
+            }
         }
-
-        var manager = _managers.GetOrAdd(jwksUri, CreateManager);
-
-        try
+        foreach (var c in candidates.OrderByDescending(c => c.Expired).ThenBy(c => c.LastUsed))
         {
-            if (forceRefresh) manager.RequestRefresh();
-
-            var set = await manager.GetConfigurationAsync(cancellationToken).ConfigureAwait(false);
-            // Copy: the ConfigurationManager keeps this instance cached and reuses it.
-            return set?.GetSigningKeys().ToArray() ?? [];
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            // Unreachable or malformed endpoint: no keys, hence no verification, hence the caller
-            // rejects the request. Failing closed is the point — never treat "could not check" as valid.
-            _logger.LogWarning(
-                e,
-                "Failed to fetch JWKS for client {ClientId} from {JwksUri}.",
-                application.Props.ClientId,
-                jwksUri);
-            return [];
+            if (_entries.Count <= _options.MaxCachedKeySets) break;
+            if (!_entries.TryGetValue(c.Uri, out var e)) continue;
+            lock (e)
+            {
+                if (e.InFlight is not null) continue;
+                _entries.TryRemove(new KeyValuePair<string, Entry>(c.Uri, e));
+            }
         }
     }
 
-    private ConfigurationManager<JsonWebKeySet> CreateManager(string jwksUri)
+    private static string FailureClass(Exception e) => e switch
     {
-        var http = _httpClientFactory.CreateClient(HttpClientName);
-        http.Timeout = _options.FetchTimeout;
-        // Caps the buffered body so a hostile endpoint cannot stream an unbounded response at us.
-        http.MaxResponseContentBufferSize = _options.MaxDocumentBytes;
+        TaskCanceledException or TimeoutException => "timeout",
+        HttpRequestException { StatusCode: { } status } => $"HTTP {(int)status}",
+        HttpRequestException => "connection failed",
+        ArgumentException or System.Text.Json.JsonException => "not a JSON Web Key Set",
+        _ => e.GetType().Name,
+    };
 
-        var documentRetriever = new HttpDocumentRetriever(http)
-        {
-            // Our own guard already enforces the scheme (and knows about the dev override), so
-            // this stays off to avoid a second, less informative rejection path.
-            RequireHttps = false,
-        };
-
-        return new ConfigurationManager<JsonWebKeySet>(jwksUri, new JwksRetriever(), documentRetriever)
-        {
-            AutomaticRefreshInterval = _options.CacheLifetime,
-            RefreshInterval = _options.MinimumRefreshInterval,
-        };
-    }
+    /// <summary>Number of addresses currently cached (for tests and diagnostics).</summary>
+    internal int CachedKeySetCount => _entries.Count;
 
     /// <summary>Named <see cref="HttpClient"/> used for client JWKS fetches.</summary>
     internal const string HttpClientName = "redb-identity-client-keys";
 
-    /// <summary>
-    /// Minimal <see cref="IConfigurationRetriever{T}"/> for a bare JWKS document.
-    /// Microsoft.IdentityModel ships one for OIDC discovery documents but not for a plain key set.
-    /// </summary>
-    private sealed class JwksRetriever : IConfigurationRetriever<JsonWebKeySet>
+    private sealed class Entry
     {
-        public async Task<JsonWebKeySet> GetConfigurationAsync(
-            string address, IDocumentRetriever retriever, CancellationToken cancel)
-        {
-            var document = await retriever.GetDocumentAsync(address, cancel).ConfigureAwait(false);
-            return JsonWebKeySet.Create(document);
-        }
+        public JsonWebKeySet? Keys;
+        public DateTimeOffset FetchedAt;
+        public DateTimeOffset LastAttempt = DateTimeOffset.MinValue;
+        public DateTimeOffset LastUsed;
+        public Task<JsonWebKeySet?>? InFlight;
     }
 }

@@ -37,6 +37,7 @@ public sealed class GroupService : IGroupService
         var obj = new RedbObject<GroupProps>
         {
             name = name,
+            ValueUnique = GroupNames.Key(name),
             Props = new GroupProps
             {
                 GroupType = groupType,
@@ -58,6 +59,7 @@ public sealed class GroupService : IGroupService
         var child = new TreeRedbObject<GroupProps>
         {
             name = name,
+            ValueUnique = GroupNames.Key(name),
             Props = new GroupProps
             {
                 GroupType = groupType,
@@ -67,6 +69,15 @@ public sealed class GroupService : IGroupService
 
         child.id = await _redb.CreateChildAsync(child, parent).ConfigureAwait(false);
         return child;
+    }
+
+    public async Task<RedbObject<GroupProps>?> FindGroupByNameAsync(string name, CancellationToken ct = default)
+    {
+        var key = GroupNames.Key(name);
+        return await _redb.Query<GroupProps>()
+            .WhereRedb(o => o.ValueUnique == key)
+            .FirstOrDefaultAsync()
+            .ConfigureAwait(false);
     }
 
     public async Task<RedbObject<GroupProps>?> GetGroupAsync(long groupId, CancellationToken ct = default)
@@ -83,7 +94,11 @@ public sealed class GroupService : IGroupService
         var group = await _redb.LoadAsync<GroupProps>(groupId).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Group {groupId} not found.");
 
-        if (name is not null) group.name = name;
+        if (name is not null)
+        {
+            group.name = name;
+            group.ValueUnique = GroupNames.Key(name);
+        }
         // A group stored with no properties loads with Props null (redb stores no props rows for it).
         group.Props ??= new GroupProps();
         if (groupType is not null) group.Props.GroupType = groupType;

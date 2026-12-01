@@ -299,6 +299,7 @@ internal sealed class ScimUserProcessor : IProcessor
             // management error document, not the SCIM one a SCIM client parses (RFC 7644 3.12).
             // The detail names the attribute that collided: _users has two unique keys, and naming
             // userName when the e-mail was taken sends an operator after the wrong field.
+            IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, ex);
             SetScimError(exchange, 409, "uniqueness",
                 IdentityProcessorHelpers.IsEmailUniqueViolation(ex)
                     ? $"email '{primaryEmail}' already exists"

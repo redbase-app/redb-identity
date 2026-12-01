@@ -189,29 +189,24 @@ public class ClientRegistrationManagementProcessorTests
         redirs.Select(o => o!.ToString()).Should().ContainSingle().Which.Should().Be("https://app.example.com/cb");
     }
 
-    private const string OneKeyJwks =
-        """{"keys":[{"kty":"RSA","use":"sig","kid":"k1","alg":"RS256","n":"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw","e":"AQAB"}]}""";
-
     [Theory]
-    [InlineData("public", null, false, null, "none")]
-    [InlineData("confidential", "hashed-secret", false, null, "client_secret_basic")]
-    [InlineData("confidential", null, true, null, "private_key_jwt")]
-    [InlineData("confidential", "hashed-secret", false, "https://keys.example.com/jwks", "client_secret_basic")]
-    public async Task Read_Answers_The_Auth_Method_And_Keys_As_Stored(
-        string clientType, string? secret, bool inlineKeys, string? jwksUri, string method)
+    [InlineData("public", null, null, "none")]
+    [InlineData("confidential", "hashed-secret", null, "client_secret_basic")]
+    [InlineData("confidential", null, "https://keys.example.com/jwks", "private_key_jwt")]
+    public async Task Read_Answers_The_Auth_Method_And_Keys_As_Stored(string clientType, string? secret, string? jwksUri, string method)
     {
         var app = ApplicationWithStoredHash();
         app.Props.ClientType = clientType;
         app.Props.ClientSecret = secret;
-        app.Props.JsonWebKeySet = inlineKeys ? OneKeyJwks : null;
         app.Props.JwksUri = jwksUri;
+        app.Props.RequestObjectSigningAlg = "PS256";
         var ex = MakeExchange("read", "client-123");
 
         await CreateProcessor().Process(ex);
 
         var body = (IDictionary<string, object?>)ex.Out!.Body!;
         body["token_endpoint_auth_method"]!.ToString().Should().Be(method);
-        body.ContainsKey("jwks").Should().Be(inlineKeys);
+        body["request_object_signing_alg"]!.ToString().Should().Be("PS256");
         if (jwksUri is null) body.ContainsKey("jwks_uri").Should().BeFalse();
         else body["jwks_uri"]!.ToString().Should().Be(jwksUri);
     }

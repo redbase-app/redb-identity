@@ -53,7 +53,7 @@ internal sealed class ScopeManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -92,8 +92,9 @@ internal sealed class ScopeManagementProcessor : IProcessor
         {
             await _redb.SaveAsync(obj);
         }
-        catch (redb.Core.Exceptions.RedbUniqueViolationException)
+        catch (redb.Core.Exceptions.RedbUniqueViolationException violation)
         {
+            IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, violation);
             // Concurrent writer won the race — the [RedbUnique] ScopeName index rejected
             // this insert (V4-UNIQUE). Same error as the app-level check above.
             SetError(exchange, "duplicate", $"Scope '{request.Name}' already exists");
@@ -130,7 +131,7 @@ internal sealed class ScopeManagementProcessor : IProcessor
         if (scope is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = "Scope not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = "Scope not found" };
             return;
         }
 
@@ -151,7 +152,7 @@ internal sealed class ScopeManagementProcessor : IProcessor
         if (scope is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"Scope {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"Scope {request.Id} not found" };
             return;
         }
 
@@ -189,10 +190,18 @@ internal sealed class ScopeManagementProcessor : IProcessor
         }
 
         var bg = _context.GetIdentityServiceOrDefault<IBackgroundDeletionService>(exchange);
+        // Delete only a record of this resource: the typed load answers null for an unknown id
+        // and for the id of a record of another resource alike.
+        if (await _redb.LoadAsync<ScopeProps>(id) is null)
+        {
+            SetError(exchange, "not_found", $"Scope {id} not found");
+            return;
+        }
+
         await IdentityDeletionHelper.DeleteAsync(_redb, bg, id);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ScopeDeleted;
         exchange.Properties["identity-event-data"] = new { Id = id };

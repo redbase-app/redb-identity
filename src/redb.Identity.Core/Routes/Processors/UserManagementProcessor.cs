@@ -68,7 +68,7 @@ internal sealed class UserManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -179,7 +179,7 @@ internal sealed class UserManagementProcessor : IProcessor
         if (coreUser is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = "User not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = "User not found" };
             return;
         }
 
@@ -202,7 +202,7 @@ internal sealed class UserManagementProcessor : IProcessor
         if (coreUser is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"User {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"User {request.Id} not found" };
             return;
         }
 
@@ -342,8 +342,9 @@ internal sealed class UserManagementProcessor : IProcessor
         var coreUser = await redb.UserProvider.GetUserByIdAsync(id);
         if (coreUser is null)
         {
-            exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { success = true, alreadyAbsent = true };
+            // A user that does not exist is not found (RFC 9110 lets a repeated DELETE answer 404,
+            // RFC 7644 requires it for SCIM); the old 200 with alreadyAbsent hid a mistyped id.
+            SetError(exchange, "not_found", $"User {id} not found");
             return;
         }
 
@@ -369,7 +370,7 @@ internal sealed class UserManagementProcessor : IProcessor
         }
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, sessionsRevoked };
+        exchange.Out.Body = new SuccessResponse { SessionsRevoked = sessionsRevoked };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.UserDeleted;
         exchange.Properties["identity-event-data"] = new { UserId = id.ToString(), Id = id, SessionsRevoked = sessionsRevoked };
@@ -489,7 +490,7 @@ internal sealed class UserManagementProcessor : IProcessor
         if (coreUser is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"User {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"User {request.Id} not found" };
             return;
         }
 
@@ -514,7 +515,7 @@ internal sealed class UserManagementProcessor : IProcessor
         var sessionsRevoked = await new SessionService(redb).LogoutAsync(coreUser.Id, ct);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.PasswordChanged;
         exchange.Properties["identity-event-data"] = new { UserId = coreUser.Id.ToString(), Login = coreUser.Login, SessionsRevoked = sessionsRevoked };
@@ -550,7 +551,7 @@ internal sealed class UserManagementProcessor : IProcessor
         if (coreUser is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"User {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"User {request.Id} not found" };
             return;
         }
 
@@ -572,7 +573,7 @@ internal sealed class UserManagementProcessor : IProcessor
         var sessionsRevoked = await new SessionService(redb).LogoutAsync(coreUser.Id, ct);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, sessionsRevoked };
+        exchange.Out.Body = new SuccessResponse { SessionsRevoked = sessionsRevoked };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.PasswordChanged;
         exchange.Properties["identity-event-data"] = new

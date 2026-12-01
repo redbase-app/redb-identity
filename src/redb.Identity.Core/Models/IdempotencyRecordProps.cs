@@ -54,9 +54,8 @@ public class IdempotencyRecordProps
     public string? ResponseBody { get; set; }
 
     /// <summary>
-    /// The answer carried a one-time secret (an operation listed in
-    /// <c>IdempotencySecretOperations</c>), so it was not stored. A replay does not run the operation again and
-    /// answers that the secret is not shown again.
+    /// The answer carried a one-time secret (a member marked <c>[OneTimeSecret]</c> in redb.Identity.Contracts), so
+    /// it was not stored. A replay does not run the operation again and answers that the secret is not shown again.
     /// </summary>
     public bool SecretWithheld { get; set; }
 }

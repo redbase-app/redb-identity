@@ -398,6 +398,12 @@ public class RedbIdentityOptions
     public JarOptions Jar { get; set; } = new();
 
     /// <summary>
+    /// Webhook delivery through the outbox: polling, parallelism, lease and the subscription cache.
+    /// See <see cref="DeliveryOptions"/>.
+    /// </summary>
+    public DeliveryOptions Delivery { get; set; } = new();
+
+    /// <summary>
     /// Lifetime of the device_code / user_code pair.
     /// Default: 10 minutes (RFC 8628 §3.2 recommends ≤ 15 min).
     /// </summary>
@@ -539,6 +545,21 @@ public class RedbIdentityOptions
     /// Production deployments must configure a stable pepper distributed via a secret store.
     /// </summary>
     public string? RecoveryCodePepper { get; set; }
+
+    /// <summary>
+    /// Earlier values of <see cref="RecoveryCodePepper"/>, kept so that a rotation does not void what was issued
+    /// under them: MFA recovery codes and the open password-reset, e-mail-verification and change-e-mail links.
+    /// Each value is base64 of 16 or more bytes and differs from the current pepper; a bad value fails the start.
+    /// New hashes always use <see cref="RecoveryCodePepper"/>; these are only tried on verification. Every stored
+    /// hash records the id of its pepper, so a record is checked against that one pepper; records written before
+    /// 4.8.0 carry no id and are tried with the current pepper, then with these in order.
+    /// <para>
+    /// While the list is not empty the leader logs once after start and then daily, per previous pepper id, how many
+    /// users still hold recovery codes under it. A value can be removed when its count is 0 and the longest link
+    /// lifetime has passed since the rotation. Set the same values on every node at once. Default: none.
+    /// </para>
+    /// </summary>
+    public string[]? RecoveryCodePreviousPeppers { get; set; }
 
     /// <summary>
     /// PBKDF2-HMAC-SHA256 work factor (iterations) used when hashing newly generated recovery

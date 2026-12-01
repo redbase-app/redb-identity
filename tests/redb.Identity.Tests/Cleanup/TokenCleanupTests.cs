@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Tokens;
 using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -59,8 +60,8 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedTokens).Should().Be(2);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedTokens.Should().Be(2);
         exchange.Properties["identity-event-type"].Should().Be("TokensPruned");
         // Marked through the CALLER's service so the mark joins the caller's transaction.
         // IBackgroundDeletionService.DeleteAsync would mark on a second connection of its
@@ -86,8 +87,8 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedTokens).Should().Be(0);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedTokens.Should().Be(0);
         // Assert on the path that actually marks. The background service is no longer called
         // at all, so an assertion only on it would hold even if a token HAD been deleted.
         await _redb.DidNotReceive().SoftDeleteAsync(
@@ -108,8 +109,8 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedTokens).Should().Be(1);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedTokens.Should().Be(1);
     }
 
     [Fact]
@@ -121,9 +122,9 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedTokens).Should().Be(0);
-        ((int)body.prunedAuthorizations).Should().Be(0);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedTokens.Should().Be(0);
+        body.PrunedAuthorizations.Should().Be(0);
     }
 
     [Fact]
@@ -144,8 +145,8 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedAuthorizations).Should().Be(1);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedAuthorizations.Should().Be(1);
         await _redb.Received().SoftDeleteAsync(
             Arg.Is<IEnumerable<long>>(ids => ids.Contains(100L)),
             Arg.Any<IRedbUser>(), Arg.Any<long?>(), Arg.Any<CancellationToken>());
@@ -173,7 +174,7 @@ public class TokenCleanupTests
         var exchange = new TestExchange();
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.prunedAuthorizations).Should().Be(0);
+        var body = exchange.Out!.Body.Should().BeOfType<TokenPruneResult>().Subject;
+        body.PrunedAuthorizations.Should().Be(0);
     }
 }

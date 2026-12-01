@@ -20,6 +20,12 @@ public interface IGroupService
 
     Task<RedbObject<GroupProps>?> GetGroupAsync(long groupId, CancellationToken ct = default);
 
+    /// <summary>
+    /// The group with this name, compared by <see cref="GroupNames.Key"/> (case, surrounding
+    /// whitespace and Unicode form ignored), or null. Names are unique across the tree.
+    /// </summary>
+    Task<RedbObject<GroupProps>?> FindGroupByNameAsync(string name, CancellationToken ct = default);
+
     Task UpdateGroupAsync(
         long groupId, string? name = null, string? groupType = null, string? description = null,
         CancellationToken ct = default);

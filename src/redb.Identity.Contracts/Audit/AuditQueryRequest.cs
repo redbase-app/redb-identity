@@ -49,6 +49,8 @@ public class AuditQueryItem
     public DateTimeOffset Timestamp { get; set; }
     public string? UserId { get; set; }
     public string? ClientId { get; set; }
+    /// <summary>Subject of the access token that made a management change; null for other events and for rows written before it was recorded.</summary>
+    public string? ActorSubject { get; set; }
     public string? Login { get; set; }
     public string? IpAddress { get; set; }
     public string? UserAgent { get; set; }

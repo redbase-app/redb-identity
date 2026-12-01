@@ -99,6 +99,31 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         Targets = [new AuditTarget { Name = "test-capture", Enabled = true, Uri = AuditTargetUri }]
     };
 
+    /// <summary>The audit targets of this fixture, as a delivery worker built by a test must know them.</summary>
+    public IReadOnlyList<AuditTarget> AuditTargets { get; } = AuditOptions().Targets;
+
+    private redb.Identity.Core.Routes.Processors.WebhookDeliveryWorker? _outboxWorker;
+
+    /// <summary>
+    /// Delivery worker passes over the outbox until a pass finds nothing due, waiting for what they
+    /// started. The fixture's own timer worker is off (Delivery.PollInterval is infinite), so a test that
+    /// expects a delivery runs this. Every event of every test leaves an audit-target row, so the limits are
+    /// wide enough to clear that backlog quickly.
+    /// </summary>
+    public async Task DeliverOutboxAsync()
+    {
+        _outboxWorker ??= new redb.Identity.Core.Routes.Processors.WebhookDeliveryWorker(
+            _sp, _ctx, new DeliveryOptions { BatchSize = 500, MaxParallel = 50, MaxParallelPerDestination = 50 },
+            TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            node: null, auditTargets: AuditTargets);
+        for (var pass = 0; pass < 200; pass++)
+        {
+            var started = await _outboxWorker.RunOnceAsync();
+            await _outboxWorker.DrainAsync();
+            if (started == 0) return;
+        }
+    }
+
     public int Port { get; private set; }
     public string BaseUrl => $"http://localhost:{Port}";
     public HttpClient Http { get; private set; } = null!;
@@ -173,6 +198,9 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
     private IRedbService? _captiveRedb;
 
     public IServiceProvider ServiceProvider => _sp;
+
+    /// <summary>The route context of the stack, for tests that drive a route-side worker themselves.</summary>
+    public redb.Route.Core.RouteContext Context => _ctx;
 
     /// <summary>
     /// Opens a fresh DI scope, resolves a per-scope <see cref="IRedbService"/> (and therefore a
@@ -295,6 +323,14 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // the bootstrap tests own the lifecycle of the canonical client end-to-end
         // — the only fixture in the suite that actually exercises that lifecycle.
         identityOptions.SeedWebClient.Enabled = false;
+        // Webhook deliveries go through the outbox. The timer is off here: the webhook tests run the
+        // delivery worker themselves (DeliverPendingAsync), so what a test asserts never races a pass.
+        identityOptions.Delivery.PollInterval = System.Threading.Timeout.InfiniteTimeSpan;
+        // The jwks_uri tests serve client keys from a loopback listener over http, and rotate them within a test:
+        // the guard's private-target and https rules are relaxed here only, and one refresh may follow per second.
+        identityOptions.ClientKeys.AllowPrivateNetworkTargets = true;
+        identityOptions.ClientKeys.RequireHttps = false;
+        identityOptions.ClientKeys.MinimumRefreshInterval = TimeSpan.FromSeconds(1);
         // The back-channel logout tests receive on a loopback listener over http.
         identityOptions.BackchannelLogout.AllowPrivateNetworkTargets = true;
         identityOptions.BackchannelLogout.RequireHttps = false;
@@ -309,6 +345,9 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // production context.json.
         var transportOptions = new IdentityTransportOptions();
         transportOptions.Http.PublicPort = Port;
+        // Loopback only: a test listener on every interface makes the OS firewall ask about each new
+        // test binary path.
+        transportOptions.Http.Host = "localhost";
         // Single-instance shared section (Issuer + Features) — replaces the
         // previous per-property mirror. Mirrors the architectural invariant
         // that Issuer and Features are bound from one Identity:* section in
@@ -440,6 +479,7 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // because earlier runs persisted the table; SQLite gets a fresh temp
         // file per call and sees "no such table: identity_audit_log".
         _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityAuditLogTableInitListener(_sp));
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
 
         // The same goes for UX_users_email, the unique index that makes concurrent registrations of
         // one e-mail lose with 409: a deployment gets it from InitRoute.main, this context does not

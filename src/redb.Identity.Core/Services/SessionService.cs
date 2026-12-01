@@ -449,7 +449,7 @@ public sealed class SessionService
         if (tokens.Count > 0)
         {
             foreach (var token in tokens)
-                token.Props.Status = "revoked";
+                Stores.TokenStatus.Set(token, global::OpenIddict.Abstractions.OpenIddictConstants.Statuses.Revoked);
             await _redb.SaveAsync(tokens).ConfigureAwait(false);
         }
 

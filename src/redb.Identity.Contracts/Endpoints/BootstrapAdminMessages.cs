@@ -1,3 +1,5 @@
+using redb.Identity.Contracts.Common;
+
 namespace redb.Identity.Contracts.Endpoints;
 
 /// <summary>
@@ -73,6 +75,7 @@ public sealed class BootstrapAdminResponse
     /// OIDC <c>client_secret</c> in plain — copy this out of the response and
     /// store it in your secret manager. The server only retains a hash.
     /// </summary>
+    [OneTimeSecret]
     public string ClientSecret { get; set; } = string.Empty;
 
     /// <summary>OAuth scope created / granted to the admin (<c>identity:admin</c>).</summary>

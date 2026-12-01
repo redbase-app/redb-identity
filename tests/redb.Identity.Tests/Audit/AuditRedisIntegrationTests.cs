@@ -109,6 +109,8 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
         _ctx = new RouteContext(_sp, "audit-redis-test");
         _ctx.AddComponent(new RedisComponent());
 
+        // The audit targets are sent through the delivery outbox; its table comes from this listener.
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
         _ctx.AddRoutes(new IdentityCoreRouteBuilder(
             _sp,
             Options.Create(identityOptions),
@@ -141,7 +143,7 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull("Events route should not throw: {0}", exchange.Exception?.ToString());
 
-        await Task.Delay(300);
+        await WaitForListAsync(1); // the delivery worker sends the event (it polls every 2 s)
 
         var db = _redis.GetDatabase();
         var length = await db.ListLengthAsync(RedisKey);
@@ -152,6 +154,14 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
 
         var evt = JsonSerializer.Deserialize<JsonElement>(value.ToString());
         evt.GetProperty("eventType").GetString().Should().Be("TestRedisDirect");
+    }
+
+    private async Task WaitForListAsync(long atLeast)
+    {
+        var db = _redis.GetDatabase();
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (await db.ListLengthAsync(RedisKey) < atLeast && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
     }
 
     [Fact]
@@ -174,7 +184,7 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
             exchange.Exception.Should().BeNull();
         }
 
-        await Task.Delay(300);
+        await WaitForListAsync(3); // the delivery worker sends the event (it polls every 2 s)
 
         var db = _redis.GetDatabase();
         var length = await db.ListLengthAsync(RedisKey);
@@ -201,7 +211,7 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull();
 
-        await Task.Delay(300);
+        await WaitForListAsync(1); // the delivery worker sends the event (it polls every 2 s)
 
         var db = _redis.GetDatabase();
         var value = await db.ListGetByIndexAsync(RedisKey, 0);

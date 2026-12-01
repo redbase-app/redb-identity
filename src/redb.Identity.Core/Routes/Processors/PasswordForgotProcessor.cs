@@ -19,6 +19,7 @@ using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -225,6 +226,6 @@ internal sealed class PasswordForgotProcessor : IProcessor
     {
         exchange.Out ??= new Message();
         exchange.Out.Headers["redbHttp.ResponseCode"] = status;
-        exchange.Out.Body = new { error, error_description = description };
+        exchange.Out.Body = new ErrorResponse { Error = error, ErrorDescription = description };
     }
 }

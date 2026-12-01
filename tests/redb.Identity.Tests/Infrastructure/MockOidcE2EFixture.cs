@@ -97,12 +97,26 @@ public sealed class MockOidcE2EFixture : IAsyncLifetime
     /// <summary>Returns true if mock-oauth2-server is reachable.</summary>
     public bool IsServerAvailable { get; private set; }
 
+    /// <summary>
+    /// Fails the test when mock-oauth2-server is not reachable, so a run without it shows these tests as failed
+    /// rather than passed. A run that cannot provide the server leaves the classes out by their traits
+    /// (<c>Requires=MockOAuth2</c>, <c>Category=Integration</c>).
+    /// </summary>
+    public void RequireServer()
+    {
+        if (!IsServerAvailable)
+            throw new InvalidOperationException(
+                $"mock-oauth2-server is not reachable at {Authority}. Start it with: docker compose -f " +
+                "redb.Route/docker-compose.tests.yml --profile oauth2 up -d mock-oauth2, or filter these tests out " +
+                "with --filter Requires!=MockOAuth2.");
+    }
+
     public async Task InitializeAsync()
     {
         // Check if mock-oauth2-server is available
         IsServerAvailable = await CheckServerAsync();
         if (!IsServerAvailable)
-            return; // tests will skip via Skip attribute / guard
+            return; // every test then fails in RequireServer with how to start the server or filter the class out
 
         var config = new ConfigurationBuilder()
             .AddJsonFile("appsettings.json")

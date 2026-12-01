@@ -22,6 +22,13 @@ public class IdentityEvent
     [JsonPropertyName("clientId")]
     public string? ClientId { get; set; }
 
+    /// <summary>
+    /// Subject of the access token that made a management change: the client id for a client-credentials token,
+    /// the user's public subject for a user token. Null for events not made through the management API.
+    /// </summary>
+    [JsonPropertyName("actorSubject")]
+    public string? ActorSubject { get; set; }
+
     [JsonPropertyName("ipAddress")]
     public string? IpAddress { get; set; }
 

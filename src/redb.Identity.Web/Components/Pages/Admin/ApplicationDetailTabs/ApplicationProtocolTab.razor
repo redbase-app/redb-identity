@@ -299,6 +299,21 @@
     </div>
 
     <div class="app-detail__field">
+        <span class="app-detail__field-label">Request URIs</span>
+        <textarea class="app-detail__input app-detail__input--mono"
+                  rows="3"
+                  value="@_requestUrisText"
+                  @oninput="@(e => { _requestUrisText = e.Value?.ToString() ?? string.Empty; _dirty = true; })"
+                  placeholder="https://app.example.com/request.jwt"></textarea>
+        <span class="app-detail__field-hint">
+            <RdbIcon Name="info" Size="12" />
+            One address per line: the <code>request_uri</code> values this client may send, matched exactly
+            (query and fragment included). While <code>Jar.RequireRequestUriRegistration</code> is on, a client
+            without any cannot use <code>request_uri</code>.
+        </span>
+    </div>
+
+    <div class="app-detail__field">
         <span class="app-detail__field-label">Encryption algorithm</span>
         <select class="app-detail__input"
                 value="@_reqObjEncAlg"
@@ -577,6 +592,7 @@
 
     // RFC 9068: access_token resource indicators, same newline-joined shape.
     private string _accessTokenAudiencesText = "";
+    private string _requestUrisText = "";
 
     // A.4: derived from ClientType + JWKS presence. Server has no dedicated field;
     // we project on load and decompose on save.
@@ -688,6 +704,7 @@
         _idTokenSeconds = App.IdentityTokenLifetimeSeconds?.ToString() ?? string.Empty;
         _idTokenAudiencesText = string.Join("\n", App.IdTokenAudiences ?? Array.Empty<string>());
         _accessTokenAudiencesText = string.Join("\n", App.AccessTokenAudiences ?? Array.Empty<string>());
+        _requestUrisText = string.Join("\n", App.RequestUris ?? Array.Empty<string>());
         // A.4: derive auth method from stored ClientType + JWKS presence.
         _newClientType = App.ClientType ?? "public";
         var isPublic = string.Equals(_newClientType, "public", StringComparison.OrdinalIgnoreCase);
@@ -871,6 +888,7 @@
                 AccessTokenAudiences = SplitLines(_accessTokenAudiencesText),
                 // A.6 — Request Object choices.
                 RequestObjectSigningAlg = _reqObjSigningAlg,
+                RequestUris = SplitLines(_requestUrisText),
                 RequestObjectEncryptionAlg = _reqObjEncAlg,
                 RequestObjectEncryptionEnc = _reqObjEncEnc,
                 // A.7: JwksUri write-through; JsonWebKeySet was already in the wire body.

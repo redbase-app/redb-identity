@@ -150,6 +150,13 @@ public class ApplicationProps
     public string? RequestObjectSigningAlg { get; set; }
 
     /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2 <c>request_uris</c>: the addresses this client may pass as JAR
+    /// <c>request_uri</c>. Matched exactly, whole value with query and fragment; the fragment is never fetched.
+    /// With <c>Jar.RequireRequestUriRegistration</c> (default) a client without values cannot use <c>request_uri</c>.
+    /// </summary>
+    public string[]? RequestUris { get; set; }
+
+    /// <summary>
     /// A.6: JWE algorithm for encrypting the request object (RFC 9101 §10.2).
     /// Advisory hint; same enforcement caveat as <see cref="RequestObjectSigningAlg"/>.
     /// </summary>
@@ -162,14 +169,12 @@ public class ApplicationProps
     public string? RequestObjectEncryptionEnc { get; set; }
 
     /// <summary>
-    /// A.7: RFC 7591 §2 / RFC 7517 — client JWKS endpoint URL. When set, the
-    /// authorization server fetches the JWKS from this absolute HTTPS URL at
-    /// runtime to verify client assertions (<c>client_secret_jwt</c> /
-    /// <c>private_key_jwt</c>) and to encrypt id_token destined for this client.
-    /// Mutually exclusive with the inline <see cref="JsonWebKeySet"/> field —
-    /// the admin UI's "Certificate type" radio enforces that contract at the
-    /// presentation layer; the server tolerates both being set and prefers
-    /// inline (cached) over endpoint (fetched) for correctness without breakage.
+    /// A.7: RFC 7591 §2 / RFC 7517 — client JWKS endpoint URL. When set and no inline
+    /// <see cref="JsonWebKeySet"/> is stored, the server fetches the key set from this address
+    /// (guarded and cached, <c>ClientKeys</c> options) to verify the client's <c>private_key_jwt</c>
+    /// assertions (RFC 7523) and its JAR request objects (RFC 9101). Mutually exclusive with the
+    /// inline set: dynamic registration refuses both at once, and when both are stored the inline
+    /// set is the only source.
     /// </summary>
     public string? JwksUri { get; set; }
 

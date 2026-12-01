@@ -217,6 +217,9 @@ public static class IdentityAuditEventIds
     public const string WebhookSubscriptionDeleted = "WebhookSubscriptionDeleted";
     public const string WebhookSubscriptionSecretRotated = "WebhookSubscriptionSecretRotated";
 
+    /// <summary>An operator sent a failed or cancelled outbox delivery (webhook or audit target) again.</summary>
+    public const string WebhookDeliveryRedelivered = "WebhookDeliveryRedelivered";
+
     /// <summary>
     /// Maps event type to semantic <see cref="IdentityAuditCategories"/> bucket.
     /// Returns <see cref="IdentityAuditCategories.System"/> for unknown types so third-party
@@ -250,6 +253,7 @@ public static class IdentityAuditEventIds
             or RoleScopeAttached or RoleScopeDetached
             or WebhookSubscriptionCreated or WebhookSubscriptionUpdated
             or WebhookSubscriptionDeleted or WebhookSubscriptionSecretRotated
+            or WebhookDeliveryRedelivered
             => IdentityAuditCategories.Admin,
         FederationChallengeInitiated or FederationStateValidationFailed or FederatedUserLoggedIn
             or FederatedIdentityLinked or FederatedIdentityUnlinked or FederatedEmailConflict

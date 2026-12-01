@@ -6,6 +6,7 @@ using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -56,7 +57,7 @@ internal sealed class WebAuthnConsumedChallengeCleanupProcessor : IProcessor
         }
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { prunedWebAuthnChallenges = expiredIds.Count };
+        exchange.Out.Body = new WebAuthnChallengePruneResult { PrunedWebAuthnChallenges = expiredIds.Count };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.MfaOtpPruned;
         exchange.Properties["identity-event-data"] = new

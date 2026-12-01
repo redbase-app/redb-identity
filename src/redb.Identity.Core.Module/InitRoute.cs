@@ -46,22 +46,12 @@ namespace redb.Identity.Core.Module;
 /// <c>static main(IRouteContext)</c>.
 /// </summary>
 /// <remarks>
-/// Two boot paths are supported (unchanged from the original Core entry point):
-/// <list type="number">
-///   <item><b>Test fixtures / programmatic embedding</b> — host pre-registers
-///   <see cref="RedbIdentityOptions"/> via <c>services.AddRedbIdentityServer(...)</c>
-///   on the root container. Detected by the presence of an
-///   <see cref="IConfigureOptions{RedbIdentityOptions}"/> registration on the
-///   host service provider (NOT <see cref="IOptions{RedbIdentityOptions}"/> —
-///   that is always resolvable when <c>AddOptions()</c> is wired and would yield
-///   a default-constructed instance under .tpkg loading).</item>
-///   <item><b>Tsak.Worker .tpkg loading</b> — host root container has no
-///   Identity knowledge. <see cref="IdentityModuleConfigBinder"/> reads
-///   <c>"Identity"</c> from the merged Tsak context configuration and
-///   <see cref="IdentityModuleHost"/> builds a child <see cref="ServiceProvider"/>
-///   that owns all Identity services. The child is disposed automatically on
-///   context stop via <see cref="ChildHostDisposeListener"/>.</item>
-/// </list>
+/// One boot path, the same in a Tsak worker and in a host of its own
+/// (<see cref="RedbIdentityHost"/>): <see cref="IdentityModuleConfigBinder"/> reads <c>"Identity"</c>
+/// from the context's configuration properties and <see cref="IdentityModuleHost"/> builds a child
+/// <see cref="ServiceProvider"/> that owns all Identity services, disposed with the context through
+/// <see cref="ChildHostDisposeListener"/>. Options registered in the host's own container are not
+/// read; the configuration sections are the only input.
 /// </remarks>
 public static class InitRoute
 {
@@ -72,43 +62,38 @@ public static class InitRoute
                          "IServiceProvider not available on IRouteContext. " +
                          "Ensure the Identity Core module is loaded after DI is configured.");
 
-        // Path 1 vs Path 2 detection — see remarks above.
-        var hostHasIdentity = hostSp.GetServices<IConfigureOptions<RedbIdentityOptions>>().Any();
-        IServiceProvider identitySp;
-        IOptions<RedbIdentityOptions> options;
-        IOptions<IdentityAuditOptions> audit;
+        // Options the host registered itself (AddRedbIdentityServer on its own container) would be
+        // silently ignored here, and the module would start on the defaults of the "Identity" section.
+        // AddRedbIdentityServer registers the object through Options.Create (an OptionsWrapper). Any host
+        // that ran AddOptions also answers IOptions<T> for every T through the options manager, which is
+        // not a registration of Identity's settings, so only the wrapper counts.
+        if (hostSp.GetService<IOptions<RedbIdentityOptions>>() is OptionsWrapper<RedbIdentityOptions>)
+            throw new InvalidOperationException(
+                "redb.Identity: the host container registers RedbIdentityOptions (AddRedbIdentityServer). " +
+                "The module does not read them; it takes its settings from the 'Identity' configuration " +
+                "section. Remove the registration and put the settings in that section " +
+                "(see RedbIdentityHost.StartAsync).");
 
-        if (hostHasIdentity)
+        // Identity:Audit (targets the events are multicast to) from the same configuration.
+        IOptions<IdentityAuditOptions> audit = Options.Create(IdentityModuleConfigBinder.BindAudit(context));
+        var bound = IdentityModuleConfigBinder.Bind(context);
+        var ldap = LdapIntegrationConfigBinder.Bind(context);
+        var childSp = IdentityModuleHost.Build(context, bound, services =>
         {
-            identitySp = hostSp;
-            options = hostSp.GetRequiredService<IOptions<RedbIdentityOptions>>();
-            audit = hostSp.GetRequiredService<IOptions<IdentityAuditOptions>>();
-        }
-        else
-        {
-            // Identity:Audit (targets the events are multicast to) from the same configuration.
-            audit = Options.Create(IdentityModuleConfigBinder.BindAudit(context));
-            var bound = IdentityModuleConfigBinder.Bind(context);
-            var ldap = LdapIntegrationConfigBinder.Bind(context);
-            var childSp = IdentityModuleHost.Build(context, bound, services =>
+            if (ldap is { Enabled: true, Providers.Count: > 0 })
             {
-                if (ldap is { Enabled: true, Providers.Count: > 0 })
-                {
-                    foreach (var provider in ldap.Providers)
-                        redb.Identity.Ldap.LdapServiceExtensions.AddRedbIdentityLdap(services, provider);
-                }
-            });
-            // Ensure the child container outlives the routes but dies with the context.
-            context.AddLifecycleListener(new ChildHostDisposeListener(childSp));
-            identitySp = childSp;
-            options = childSp.GetRequiredService<IOptions<RedbIdentityOptions>>();
-        }
+                foreach (var provider in ldap.Providers)
+                    redb.Identity.Ldap.LdapServiceExtensions.AddRedbIdentityLdap(services, provider);
+            }
+        });
+        // Ensure the child container outlives the routes but dies with the context.
+        context.AddLifecycleListener(new ChildHostDisposeListener(childSp));
+        IServiceProvider identitySp = childSp;
+        var options = childSp.GetRequiredService<IOptions<RedbIdentityOptions>>();
 
-        // Publish the Identity SP's IServiceScopeFactory so route processors can resolve
-        // child-SP services (IOpenIddictApplicationManager, IBackgroundDeletionService, …)
-        // against per-exchange scopes via IRouteContext.GetIdentityService<T>(exchange).
-        // Path 1 (test fixture): identitySp == hostSp, factory creates scopes on the host SP.
-        // Path 2 (tpkg): identitySp is the Identity child container, factory bridges into it.
+        // Publish the Identity container's IServiceScopeFactory so route processors can resolve
+        // its services (IOpenIddictApplicationManager, IBackgroundDeletionService, …) against
+        // per-exchange scopes via IRouteContext.GetIdentityService<T>(exchange).
         context.RegisterIdentityScopeFactory(
             name: null,
             identitySp.GetRequiredService<IServiceScopeFactory>());
@@ -126,16 +111,22 @@ public static class InitRoute
         // V4-UNIQUE transition backfill (doc/v4/04 §3): copy the value_string mirrors of pre-V4
         // rows into Props so [RedbUnique] keys exist for them and GetByUniqueAsync sees legacy
         // data. Idempotent, with a convergence flag. MUST run before the seed listeners - they
-        // look up by unique key and would otherwise recreate legacy-seeded rows. It had been
-        // registered only in the embeddable entry point, so no Tsak deployment ever ran it;
-        // ModuleListenerParityTests now fails when the two chains drift.
+        // look up by unique key and would otherwise recreate legacy-seeded rows.
         context.AddLifecycleListener(new V4UniqueBackfillListener(identitySp));
+
+        // Group names are unique (GroupNames.Key in ValueUnique). Groups created before that have
+        // no key; this gives them one at every start and logs the ones whose name is taken.
+        context.AddLifecycleListener(new GroupNameKeyListener(identitySp));
 
         // R1: audit log relational table — flat schema for the
         // `identity_audit_log` table that backs /api/v1/identity/audit and
         // the user-detail Audit tab. Idempotent CREATE IF NOT EXISTS per
         // dialect (Postgres / MSSQL / SQLite) shipped as embedded DDL.
         context.AddLifecycleListener(new IdentityAuditLogTableInitListener(identitySp));
+
+        // The delivery outbox (identity_delivery_outbox): webhook deliveries are enqueued there by
+        // the events route and sent by the delivery worker.
+        context.AddLifecycleListener(new IdentityDeliveryOutboxInitListener(identitySp));
 
         // B.3: seed the canonical built-in roles (system / everyone / admin /
         // impersonator) so /admin/roles isn't empty on a fresh install.
@@ -162,9 +153,7 @@ public static class InitRoute
         // (RestrictAdminScopesByRoleHandler). Installs that predate that gate have an admin role
         // with no scopes attached, which would refuse the only administrator. Attach the management
         // scope when - and only when - the role carries none. Runs after the role and scope
-        // seeders so both sides exist. Idempotent. Mirrored in the embeddable entry point
-        // (redb.Identity.Core/Module/InitRoute.cs); ModuleListenerParityTests keeps the two chains
-        // from drifting, because this one is the chain that ships.
+        // seeders so both sides exist. Idempotent.
         context.AddLifecycleListener(new SeedAdminRoleScopesListener(identitySp,
             identitySp.GetRequiredService<IOptions<RedbIdentityOptions>>()));
 

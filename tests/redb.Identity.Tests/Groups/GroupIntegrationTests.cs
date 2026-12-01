@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using redb.Identity.Contracts.Groups;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Tests.Infrastructure;
 using redb.Route.Core;
@@ -93,7 +94,7 @@ public class GroupIntegrationTests
 
         var readEx = await Send("read", new Dictionary<string, object?> { ["groupId"] = id });
         var body = readEx.Out?.Body;
-        GetProp(body!, "name").Should().Be("IntUpdateAfter");
+        body.Should().BeOfType<GroupResponse>().Subject.Name.Should().Be("IntUpdateAfter");
 
         _output.WriteLine($"Updated group {id}");
     }
@@ -192,8 +193,8 @@ public class GroupIntegrationTests
     {
         // Unique-per-run names so re-runs against a shared DB don't collide with
         // residue from a previous run (the create endpoint returns an error
-        // Dictionary rather than {id} when a same-named group already exists, and
-        // GetId() then throws "Cannot extract 'id' from Dictionary`2").
+        // response rather than a group when a same-named group already exists, and
+        // GetId() then fails on the type).
         var runTag = Guid.NewGuid().ToString("N")[..8];
 
         var org1Ex = await Send("create", new Dictionary<string, object?>
@@ -360,7 +361,7 @@ public class GroupIntegrationTests
         });
 
         var result1 = checkEx1.Out?.Body;
-        GetProp(result1!, "isMember").Should().Be(false);
+        result1.Should().BeOfType<GroupMembershipCheckResponse>().Subject.IsMember.Should().BeFalse();
 
         // Add member
         await Send("add-member", new Dictionary<string, object?>
@@ -377,7 +378,7 @@ public class GroupIntegrationTests
         });
 
         var result2 = checkEx2.Out?.Body;
-        GetProp(result2!, "isMember").Should().Be(true);
+        result2.Should().BeOfType<GroupMembershipCheckResponse>().Subject.IsMember.Should().BeTrue();
     }
 
     // ── Events ──────────────────────────────────────────────────
@@ -419,22 +420,5 @@ public class GroupIntegrationTests
 
     // ── Helpers ─────────────────────────────────────────────────
 
-    private static long GetId(object body)
-    {
-        if (body is IDictionary<string, object?> dict && dict.TryGetValue("id", out var val))
-            return Convert.ToInt64(val);
-        // Try property via reflection
-        var prop = body.GetType().GetProperty("id");
-        if (prop is not null)
-            return Convert.ToInt64(prop.GetValue(body));
-        throw new InvalidOperationException($"Cannot extract 'id' from {body.GetType().Name}");
-    }
-
-    private static object? GetProp(object body, string name)
-    {
-        if (body is IDictionary<string, object?> dict && dict.TryGetValue(name, out var val))
-            return val;
-        var prop = body.GetType().GetProperty(name);
-        return prop?.GetValue(body);
-    }
+    private static long GetId(object body) => body.Should().BeOfType<GroupResponse>().Subject.Id;
 }

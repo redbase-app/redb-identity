@@ -160,6 +160,7 @@ internal sealed class AccountRegisterProcessor : IProcessor
             // The UX_users_email unique index fired: another registration committed the same e-mail
             // between our advisory check and this INSERT. This is the atomic backstop the advisory
             // GetUsersAsync check cannot provide — surface it as the same 409 the check would have.
+            IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, ex);
             Reject(exchange, 409, "duplicate", $"An account with email '{request.Email}' already exists.");
             return;
         }

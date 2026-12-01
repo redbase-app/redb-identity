@@ -9,12 +9,17 @@
     pwsh -File .\run_all.ps1                # run every demo_*.ps1
     pwsh -File .\run_all.ps1 -Only mfa_totp  # run only demos whose name matches
     pwsh -File .\run_all.ps1 -StopOnFail     # bail out on first failure
+    pwsh -File .\run_all.ps1 -DemoTimeoutSec 300  # a demo still running after 300 s is killed
+
+  A demo that does not end within -DemoTimeoutSec (default 600) is killed with its child processes and
+  recorded as FAIL(timeout), so one stuck demo cannot hold the run.
 #>
 
 param(
     [string]$Only = '',
     [switch]$StopOnFail,
-    [switch]$IncludeInteractive
+    [switch]$IncludeInteractive,
+    [int]$DemoTimeoutSec = 600
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +76,8 @@ $ordered = @(
     'demo_groups_roles_claims.ps1',     # OIDC scope→claim: groups (direct + ancestors) + role (per-membership label rotation/removal)
     'demo_application_allowed_groups.ps1', # β — per-application group whitelist (ApplicationProps.AllowedGroups) — gate sign-in at token endpoint with access_denied
     'demo_admin_password_reset.ps1',    # admin-side password reset (no OldPassword) + session revocation
+    'demo_admin_mfa.ps1',               # admin TOTP enrollment through the management API: setup, confirm, status, regenerate, disable
+    'demo_admin_mfa_email.ps1',         # admin e-mail MFA enrollment: the code e-mailed to the new address (GreenMail), confirm with mfa_state + setup token
     'demo_claim_definitions.ps1',       # S2 — global claim schema (required/type/regex) + admin CRUD + ClaimSchemaValidator gate
     'demo_claim_definitions_per_app.ps1', # S2.4 — per-app required gate + EmitOnIdToken/AccessToken at token issuance
     'demo_roles_registry.ps1',          # B.3 — first-class Roles registry: org/app audience, direct + group→role, audience-scoped emit
@@ -128,10 +135,48 @@ foreach ($demo in $demos) {
     Write-Host ""
     Write-Host "--- $demo ---" -ForegroundColor Cyan
 
+    # The demo runs in its own pwsh, its output streamed line by line to the console and the log, under a deadline:
+    # past it the demo and everything it started are killed.
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & pwsh -NoLogo -NoProfile -File $demoPath 2>&1 | Tee-Object -FilePath $logPath
+    $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    foreach ($a in '-NoLogo', '-NoProfile', '-File', $demoPath) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Close()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    $log = [System.IO.StreamWriter]::new($logPath, $false, [System.Text.UTF8Encoding]::new($false))
+    $timedOut = $false
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds($DemoTimeoutSec)
+        $next = $proc.StandardOutput.ReadLineAsync()
+        while ($true) {
+            $left = $deadline - [DateTime]::UtcNow
+            if ($left -le [TimeSpan]::Zero -or -not $next.Wait($left)) { $timedOut = $true; break }
+            $line = $next.Result
+            if ($null -eq $line) { break }
+            Write-Host $line
+            $log.WriteLine($line)
+            $next = $proc.StandardOutput.ReadLineAsync()
+        }
+        if ($timedOut) {
+            $msg = "TIMEOUT: $demo still running after $DemoTimeoutSec s, killed"
+            Write-Host $msg -ForegroundColor Red
+            $log.WriteLine($msg)
+            try { $proc.Kill($true) } catch { }
+        }
+        $proc.WaitForExit()
+        if ($stderr.Wait(5000) -and $stderr.Result) {
+            Write-Host $stderr.Result -ForegroundColor Red
+            $log.Write($stderr.Result)
+        }
+    } finally {
+        $log.Dispose()
+    }
     $sw.Stop()
-    $code = $LASTEXITCODE
+    $code = if ($timedOut) { 'timeout' } else { $proc.ExitCode }
 
     $status = if ($code -eq 0) { 'PASS' } else { "FAIL($code)" }
     $color = if ($code -eq 0) { 'Green' } else { 'Red' }

@@ -110,8 +110,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -125,8 +125,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -143,8 +143,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("duplicate");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("duplicate");
     }
 
     // ── Read ──
@@ -189,8 +189,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Update ──
@@ -234,8 +234,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     // ── Delete ──
@@ -258,8 +258,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         exchange.Properties["identity-event-type"].Should().Be("UserDeleted");
     }
 
@@ -314,8 +314,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     // ── Change Password ──
@@ -341,8 +341,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         exchange.Properties["identity-event-type"].Should().Be("PasswordChanged");
     }
 
@@ -375,8 +375,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         session1.Props.Status.Should().Be("revoked");
         session2.Props.Status.Should().Be("revoked");
         // The audit event should report how many sessions were revoked.
@@ -402,8 +402,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("invalid_password");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("invalid_password");
     }
 
     [Fact]
@@ -420,8 +420,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Input Validation ──
@@ -437,9 +437,9 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("at least");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("at least");
     }
 
     [Fact]
@@ -453,9 +453,9 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("invalid characters");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("invalid characters");
     }
 
     [Fact]
@@ -470,9 +470,9 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("email");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("email");
     }
 
     [Fact]
@@ -487,9 +487,9 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("E.164");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("E.164");
     }
 
     [Fact]
@@ -504,9 +504,9 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("at least");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("at least");
     }
 
     [Fact]
@@ -521,8 +521,8 @@ public class UserManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
-        ((string)body.error_description).Should().Contain("differ");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
+        body.ErrorDescription.Should().Contain("differ");
     }
 }

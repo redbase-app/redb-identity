@@ -16,6 +16,7 @@ public sealed class ServiceCollectionExtensionsTests
         services.AddIdentityClient(o =>
         {
             o.BaseUrl = new Uri("https://identity.test/");
+            o.Authority = new Uri("https://identity.test/");
             o.Timeout = TimeSpan.FromSeconds(7);
         });
         // Provide a default token provider so the typed-client construction does not fail when used.
@@ -33,6 +34,7 @@ public sealed class ServiceCollectionExtensionsTests
         services.AddIdentityClient(o =>
         {
             o.BaseUrl = new Uri("https://identity.example.com/");
+            o.Authority = new Uri("https://identity.example.com/");
             o.Timeout = TimeSpan.FromSeconds(11);
         });
         services.AddSingleton<IAccessTokenProvider, NullTokenProvider>();
@@ -53,7 +55,7 @@ public sealed class ServiceCollectionExtensionsTests
         var opts = new IdentityClientOptions();
         opts.BaseUrl.Should().Be(new Uri("https://localhost/"));
         opts.Timeout.Should().Be(TimeSpan.FromSeconds(30));
-        opts.Scopes.Should().ContainSingle().Which.Should().Be("identity.admin");
+        opts.Scopes.Should().ContainSingle().Which.Should().Be("identity:manage");
         opts.ClientId.Should().BeNull();
         opts.ClientSecret.Should().BeNull();
         opts.ScimBaseUrl.Should().BeNull();

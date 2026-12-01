@@ -142,6 +142,31 @@ public class ApplyHandlerTests
         body["issuer"].Should().Be("https://identity.local/");
     }
 
+    [Theory]
+    [InlineData(false, true, true, true)]     // JAR off: nothing about request_uri is published
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, null)]     // request_uri off: the flag is not published
+    public async Task ApplyDiscoveryResponse_PublishesRequireRequestUriRegistration(
+        bool enableJar, bool enableRequestUri, bool requireRegistration, bool? expected)
+    {
+        var (transaction, exchange) = CreateTransactionWithExchange();
+        transaction.Response = new OpenIddictResponse();
+        transaction.Response.SetParameter("issuer", new OpenIddictParameter("https://identity.local/"));
+        var options = new RedbIdentityOptions();
+        options.Features.EnableJar = enableJar;
+        options.Jar.EnableRequestUri = enableRequestUri;
+        options.Jar.RequireRequestUriRegistration = requireRegistration;
+
+        await new ApplyDiscoveryResponseHandler(Options.Create(options)).HandleAsync(new ApplyConfigurationResponseContext(transaction));
+
+        var body = exchange.Out!.Body.Should().BeOfType<Dictionary<string, object?>>().Subject;
+        if (!enableJar || expected is null)
+            body.Should().NotContainKey("require_request_uri_registration");
+        else
+            body["require_request_uri_registration"]!.ToString()!.ToLowerInvariant().Should().Be(expected.Value ? "true" : "false");
+    }
+
     [Fact]
     public async Task ApplyUserinfoResponse_WritesToExchangeOut()
     {

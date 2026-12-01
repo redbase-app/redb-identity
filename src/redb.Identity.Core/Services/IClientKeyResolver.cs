@@ -42,4 +42,14 @@ public interface IClientKeyResolver
         RedbObject<ApplicationProps> application,
         bool forceRefresh = false,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The same keys as <see cref="GetSigningKeysAsync"/>, as the key set itself (inline, or the cached
+    /// <c>jwks_uri</c> document), or <see langword="null"/> when the client has none. Used where a
+    /// <see cref="JsonWebKeySet"/> is the expected shape, such as the application store for client assertions.
+    /// </summary>
+    ValueTask<JsonWebKeySet?> GetJsonWebKeySetAsync(
+        RedbObject<ApplicationProps> application,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default);
 }

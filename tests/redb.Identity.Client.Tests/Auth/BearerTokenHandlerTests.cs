@@ -84,8 +84,10 @@ public sealed class ClientCredentialsAccessTokenProviderTests
     public async Task Caches_Token_Until_Expiry()
     {
         var calls = 0;
-        var fake = new FakeHttpMessageHandler(_ =>
+        var fake = new FakeHttpMessageHandler(req =>
         {
+            if (req.RequestUri!.AbsolutePath == "/.well-known/openid-configuration")
+                return Task.FromResult(FakeHttpMessageHandler.BuildResponse(HttpStatusCode.OK, Discovery));
             calls++;
             return Task.FromResult(FakeHttpMessageHandler.BuildResponse(
                 HttpStatusCode.OK,
@@ -95,9 +97,10 @@ public sealed class ClientCredentialsAccessTokenProviderTests
         var opts = Options.Create(new IdentityClientOptions
         {
             BaseUrl = new Uri("https://id.test/"),
+            Authority = new Uri("https://id.test/"),
             ClientId = "cli",
             ClientSecret = "sec",
-            Scopes = ["identity.admin"],
+            Scopes = ["identity:read"],
         });
         using var provider = new ClientCredentialsAccessTokenProvider(http, opts);
 
@@ -114,29 +117,34 @@ public sealed class ClientCredentialsAccessTokenProviderTests
     [Fact]
     public async Task Posts_Form_With_grant_type_client_credentials()
     {
-        var fake = new FakeHttpMessageHandler(HttpStatusCode.OK,
-            "{\"access_token\":\"tk-2\",\"expires_in\":3600}");
+        var fake = new FakeHttpMessageHandler(req => Task.FromResult(FakeHttpMessageHandler.BuildResponse(HttpStatusCode.OK,
+            req.RequestUri!.AbsolutePath == "/.well-known/openid-configuration"
+                ? Discovery
+                : "{\"access_token\":\"tk-2\",\"expires_in\":3600}")));
         var http = new HttpClient(fake);
         var opts = Options.Create(new IdentityClientOptions
         {
             BaseUrl = new Uri("https://id.test/"),
+            Authority = new Uri("https://id.test/"),
             ClientId = "my-client",
             ClientSecret = "shh",
-            Scopes = ["identity.admin", "scim"],
+            Scopes = ["identity:read", "identity:users:read"],
         });
         using var provider = new ClientCredentialsAccessTokenProvider(http, opts);
 
         await provider.GetAccessTokenAsync();
 
-        fake.Requests.Should().ContainSingle();
-        fake.Requests[0].Method.Should().Be(HttpMethod.Post);
-        fake.Requests[0].RequestUri!.AbsolutePath.Should().Be("/connect/token");
-        fake.RequestBodies[0].Should().Contain("grant_type=client_credentials");
-        fake.RequestBodies[0].Should().Contain("client_id=my-client");
-        fake.RequestBodies[0].Should().Contain("client_secret=shh");
+        fake.Requests.Should().HaveCount(2);
+        fake.Requests[1].Method.Should().Be(HttpMethod.Post);
+        fake.Requests[1].RequestUri!.ToString().Should().Be("https://id.test/connect/token");
+        fake.RequestBodies[1].Should().Contain("grant_type=client_credentials");
+        fake.RequestBodies[1].Should().Contain("client_id=my-client");
+        fake.RequestBodies[1].Should().Contain("client_secret=shh");
         // form-encoded space — '+' or '%20'
-        (fake.RequestBodies[0]!.Contains("scope=identity.admin+scim")
-            || fake.RequestBodies[0]!.Contains("scope=identity.admin%20scim"))
+        (fake.RequestBodies[1]!.Contains("scope=identity%3Aread+identity%3Ausers%3Aread")
+            || fake.RequestBodies[1]!.Contains("scope=identity%3Aread%20identity%3Ausers%3Aread"))
             .Should().BeTrue();
     }
+
+    private const string Discovery = "{\"issuer\":\"https://id.test/\",\"token_endpoint\":\"https://id.test/connect/token\"}";
 }

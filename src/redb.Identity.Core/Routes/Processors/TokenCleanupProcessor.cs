@@ -8,6 +8,7 @@ using redb.Route.Abstractions;
 using redb.Route.RedbCore.Extensions;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Tokens;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -72,12 +73,11 @@ internal sealed class TokenCleanupProcessor : IProcessor
         {
             var orphanPreview = await CountOrphanedAuthorizations(redb, threshold);
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new
+            exchange.Out.Body = new TokenPrunePreview
             {
-                dryRun = true,
-                wouldPruneTokens = allTokenIds.Count,
-                wouldPruneAuthorizations = orphanPreview,
-                threshold
+                WouldPruneTokens = allTokenIds.Count,
+                WouldPruneAuthorizations = orphanPreview,
+                Threshold = threshold
             };
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokensPrunePreviewed;
             exchange.Properties["identity-event-data"] = new
@@ -99,7 +99,7 @@ internal sealed class TokenCleanupProcessor : IProcessor
         var prunedAuths = await PruneOrphanedAuthorizations(redb, threshold);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { prunedTokens, prunedAuthorizations = prunedAuths };
+        exchange.Out.Body = new TokenPruneResult { PrunedTokens = prunedTokens, PrunedAuthorizations = prunedAuths };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokensPruned;
         exchange.Properties["identity-event-data"] = new

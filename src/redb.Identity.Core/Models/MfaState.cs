@@ -44,6 +44,13 @@ public sealed class MfaState
     /// <summary>B3: absolute OTP expiry copied from <see cref="MfaOtpProps.ExpiresAt"/> for cheap pre-check.</summary>
     public DateTimeOffset? OtpExpiresAt { get; set; }
 
+    /// <summary>
+    /// The jti of the setup token this OTP was sent for, when it was sent to a candidate destination at
+    /// enrollment. Confirm accepts the OTP only for that setup token, so a code sent for sign-in (to the
+    /// confirmed destination) cannot confirm a new one. Null for sign-in challenges.
+    /// </summary>
+    public Guid? SetupJti { get; set; }
+
     // ── MFA-3: WebAuthn (FIDO2) challenge plumbing ──
 
     /// <summary>

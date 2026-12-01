@@ -2,6 +2,8 @@ using System.Text.Json;
 using Fido2NetLib;
 using Microsoft.Extensions.DependencyInjection;
 using redb.Core;
+using redb.Identity.Contracts.Common;
+using redb.Identity.Contracts.Mfa;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
@@ -82,8 +84,7 @@ internal sealed class MeWebAuthnProcessor : IProcessor
 
         // The generic self-service event only when the operation recorded none of its own: register-complete and
         // credential-delete write MfaWebAuthnRegistered / MfaWebAuthnRevoked, which must reach the audit as they are.
-        if (exchange.Out!.Body is Dictionary<string, object?> dict && !dict.ContainsKey("error")
-            && !exchange.Properties.ContainsKey("identity-event-type"))
+        if (exchange.Out!.Body is not ErrorResponse && !exchange.Properties.ContainsKey("identity-event-type"))
         {
             exchange.Properties["identity-event-type"] = $"MfaSelfService:webauthn:{operation}";
             exchange.Properties["identity-event-data"] = new { UserId = callerId.Value, Operation = operation };
@@ -93,11 +94,7 @@ internal sealed class MeWebAuthnProcessor : IProcessor
     private static async Task Status(MfaService mfa, long userId, IExchange exchange, CancellationToken ct)
     {
         var creds = await mfa.ListWebAuthnCredentialsAsync(userId, ct);
-        exchange.Out!.Body = new Dictionary<string, object?>
-        {
-            ["enabled"] = creds.Count > 0,
-            ["credentials_count"] = creds.Count,
-        };
+        exchange.Out!.Body = new WebAuthnStatusResponse { Enabled = creds.Count > 0, CredentialsCount = creds.Count };
     }
 
     private static async Task RegisterBegin(
@@ -111,10 +108,10 @@ internal sealed class MeWebAuthnProcessor : IProcessor
         // returned setup_token and round-tripped to the client opaque-style.
         var (options, setupToken) = await mfa.BeginWebAuthnRegistrationAsync(userId, username, displayName, ct);
 
-        exchange.Out!.Body = new Dictionary<string, object?>
+        exchange.Out!.Body = new WebAuthnRegistrationOptionsResponse
         {
-            ["options"] = JsonSerializer.SerializeToElement(options, s_json),
-            ["setup_token"] = setupToken,
+            Options = JsonSerializer.SerializeToElement(options, s_json),
+            SetupToken = setupToken,
         };
     }
 
@@ -169,11 +166,10 @@ internal sealed class MeWebAuthnProcessor : IProcessor
             return;
         }
 
-        exchange.Out!.Body = new Dictionary<string, object?>
+        exchange.Out!.Body = new WebAuthnRegisteredResponse
         {
-            ["registered"] = true,
-            ["credential_key"] = result.key,
-            ["recovery_codes"] = result.recovery ?? Array.Empty<string>(),
+            CredentialKey = result.key!,
+            RecoveryCodes = result.recovery ?? Array.Empty<string>(),
         };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.MfaWebAuthnRegistered;
         exchange.Properties["identity-event-data"] = new
@@ -186,18 +182,18 @@ internal sealed class MeWebAuthnProcessor : IProcessor
     private static async Task ListCredentials(MfaService mfa, long userId, IExchange exchange, CancellationToken ct)
     {
         var creds = await mfa.ListWebAuthnCredentialsAsync(userId, ct);
-        exchange.Out!.Body = new Dictionary<string, object?>
+        exchange.Out!.Body = new WebAuthnCredentialList
         {
-            ["credentials"] = creds.Select(c => new Dictionary<string, object?>
+            Credentials = creds.Select(c => new WebAuthnCredentialResponse
             {
-                ["key"] = c.Key,
-                ["display_name"] = c.DisplayName,
-                ["aaguid"] = c.Aaguid,
-                ["registered_at"] = c.RegisteredAt,
-                ["last_used_at"] = c.LastUsedAt,
-                ["user_verified"] = c.UserVerified,
-                ["backup_eligible"] = c.BackupEligible,
-                ["backup_state"] = c.BackupState,
+                Key = c.Key,
+                DisplayName = c.DisplayName,
+                Aaguid = c.Aaguid,
+                RegisteredAt = c.RegisteredAt,
+                LastUsedAt = c.LastUsedAt,
+                UserVerified = c.UserVerified,
+                BackupEligible = c.BackupEligible,
+                BackupState = c.BackupState,
             }).ToList(),
         };
     }
@@ -218,7 +214,7 @@ internal sealed class MeWebAuthnProcessor : IProcessor
             exchange.Out!.Body = Error("not_found", "Credential not found");
             return;
         }
-        exchange.Out!.Body = new Dictionary<string, object?> { ["renamed"] = true };
+        exchange.Out!.Body = new WebAuthnRenamedResponse();
     }
 
     private static async Task Delete(MfaService mfa, long userId,
@@ -236,7 +232,7 @@ internal sealed class MeWebAuthnProcessor : IProcessor
             exchange.Out!.Body = Error("not_found", "Credential not found");
             return;
         }
-        exchange.Out!.Body = new Dictionary<string, object?> { ["deleted"] = true };
+        exchange.Out!.Body = new WebAuthnDeletedResponse();
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.MfaWebAuthnRevoked;
         exchange.Properties["identity-event-data"] = new
         {
@@ -248,10 +244,6 @@ internal sealed class MeWebAuthnProcessor : IProcessor
     private static string? GetString(IDictionary<string, object?>? body, string key)
         => body is not null && body.TryGetValue(key, out var v) ? v?.ToString() : null;
 
-    private static Dictionary<string, object?> Error(string error, string description) =>
-        new()
-        {
-            ["error"] = error,
-            ["error_description"] = description,
-        };
+    private static ErrorResponse Error(string error, string description) =>
+        new() { Error = error, ErrorDescription = description };
 }

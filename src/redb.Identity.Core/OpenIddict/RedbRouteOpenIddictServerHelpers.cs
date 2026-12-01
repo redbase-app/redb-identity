@@ -103,6 +103,14 @@ internal static class RedbRouteOpenIddictServerHelpers
 
         exchange.Out.Body = result;
         exchange.Out.ContentType = "application/json";
+
+        // RFC 6749 §5.2: a client that authenticated through the Authorization header and failed
+        // gets invalid_client with a challenge naming the scheme it used.
+        if (string.Equals(response.Error, OpenIddictConstants.Errors.InvalidClient, StringComparison.Ordinal)
+            && Handlers.BasicAuthHelper.HasBasicHeader(exchange))
+        {
+            exchange.Out.Headers["WWW-Authenticate"] = Handlers.BasicAuthHelper.Challenge;
+        }
     }
 
     /// <summary>

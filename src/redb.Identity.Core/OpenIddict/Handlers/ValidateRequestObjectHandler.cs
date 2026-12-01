@@ -128,6 +128,9 @@ internal sealed class ValidateRequestObjectHandler
         // like an inline one. The fetch is SSRF-guarded — the URL came from the client.
         if (string.IsNullOrEmpty(requestObject))
         {
+            if (!IsRegisteredRequestUri(application, requestUri!, clientId, options, context))
+                return;
+
             requestObject = await FetchRequestUriAsync(requestUri!, options, context).ConfigureAwait(false);
             if (requestObject is null) return;   // FetchRequestUriAsync already rejected the context
         }
@@ -225,6 +228,39 @@ internal sealed class ValidateRequestObjectHandler
     }
 
     /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2: a <c>request_uri</c> must be one of the client's registered
+    /// <c>request_uris</c>, compared exactly (ordinal, whole value, query and fragment included). A client that
+    /// registered values is always held to them; one without values is refused while
+    /// <see cref="JarOptions.RequireRequestUriRegistration"/> is on, and passes with a warning while it is off.
+    /// The warning names the client only: the address may carry values in its query.
+    /// </summary>
+    private bool IsRegisteredRequestUri(
+        RedbObject<ApplicationProps> application,
+        string requestUri,
+        string clientId,
+        JarOptions options,
+        ValidateAuthorizationRequestContext context)
+    {
+        var registered = application.Props.RequestUris;
+        if (registered is { Length: > 0 })
+        {
+            if (registered.Contains(requestUri, StringComparer.Ordinal)) return true;
+        }
+        else if (!options.RequireRequestUriRegistration)
+        {
+            _logger.LogWarning(
+                "JAR: client {ClientId} passed a request_uri without registered request_uris. It is accepted because " +
+                "Jar.RequireRequestUriRegistration is off; it would be refused when it is on.", clientId);
+            return true;
+        }
+
+        context.Reject(
+            error: Errors.InvalidRequestUri,
+            description: "The request_uri is not registered for this client.");
+        return false;
+    }
+
+    /// <summary>
     /// Fetches the request object referenced by <c>request_uri</c>. Returns the raw JWT, or
     /// <see langword="null"/> after rejecting the context (SSRF-blocked, unreachable, or too large).
     /// </summary>
@@ -252,7 +288,10 @@ internal sealed class ValidateRequestObjectHandler
             http.Timeout = options.RequestUriFetchTimeout;
             http.MaxResponseContentBufferSize = options.MaxRequestObjectLength;
 
-            var body = await http.GetStringAsync(requestUri, context.CancellationToken).ConfigureAwait(false);
+            // The fragment (the standard's place for a hash of the content) identifies the registered value
+            // only; it is not part of the address that is fetched.
+            var address = new UriBuilder(requestUri) { Fragment = string.Empty }.Uri;
+            var body = await http.GetStringAsync(address, context.CancellationToken).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body))
             {
                 Reject(context, "The request_uri returned an empty document.");

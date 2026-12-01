@@ -39,7 +39,8 @@ public class MfaController : IdentityControllerBase
             {
                 ["userId"] = request.UserId,
                 ["method"] = "totp",
-                ["code"] = request.Code
+                ["code"] = request.Code,
+                ["setup_token"] = request.SetupToken
             });
     }
 
@@ -120,7 +121,7 @@ public class MfaController : IdentityControllerBase
     }
 
     [HttpPost("email/confirm")]
-    public async Task<object?> ConfirmEmail([FromBody] MfaOtpConfirmRequest request)
+    public async Task<object?> ConfirmEmail([FromBody] MfaEmailConfirmRequest request)
     {
         if (ValidateRequest(request) is { } problem) return problem;
         return await Forward(IdentityEndpoints.MfaManage, "confirm",
@@ -129,7 +130,8 @@ public class MfaController : IdentityControllerBase
                 ["userId"] = request.UserId,
                 ["method"] = "email",
                 ["code"] = request.Code,
-                ["mfa_state"] = request.MfaState
+                ["mfa_state"] = request.MfaState,
+                ["setup_token"] = request.SetupToken
             });
     }
 

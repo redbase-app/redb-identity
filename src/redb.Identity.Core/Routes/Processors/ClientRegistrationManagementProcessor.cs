@@ -31,11 +31,14 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
 {
     private readonly IRouteContext _context;
     private readonly string? _redbName;
+    private readonly redb.Identity.Core.Configuration.RedbIdentityOptions _options;
 
-    public ClientRegistrationManagementProcessor(IRouteContext context, string? redbName = null)
+    public ClientRegistrationManagementProcessor(
+        IRouteContext context, string? redbName = null, redb.Identity.Core.Configuration.RedbIdentityOptions? options = null)
     {
         _context = context;
         _redbName = redbName;
+        _options = options ?? new redb.Identity.Core.Configuration.RedbIdentityOptions();
     }
 
     public async Task Process(IExchange exchange, CancellationToken ct = default)
@@ -149,6 +152,28 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
         if (request.RedirectUris is { Length: > 0 }) app.Props.RedirectUris = request.RedirectUris;
         if (request.PostLogoutRedirectUris is { Length: > 0 })
             app.Props.PostLogoutRedirectUris = request.PostLogoutRedirectUris;
+        if (request.RequestUris is { Length: > 0 })
+        {
+            var uriErr = IdentityProcessorHelpers.ValidateRequestUris(request.RequestUris);
+            if (uriErr is not null) { SetError(exchange, "invalid_client_metadata", uriErr, 400); return; }
+            app.Props.RequestUris = request.RequestUris.Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        // Keys and the request object algorithm: read as at registration, stored, and answered from storage.
+        if (request.JsonWebKeySet is not null || !string.IsNullOrWhiteSpace(request.JsonWebKeySetUri))
+        {
+            var (keysError, keys) = await DcrClientMetadata.ReadKeysAsync(request, _options.ClientKeys, ct).ConfigureAwait(false);
+            if (keysError is not null) { SetError(exchange, "invalid_client_metadata", keysError, 400); return; }
+            // One source at a time: the new one replaces the other.
+            app.Props.JsonWebKeySet = keys.JwksJson;
+            app.Props.JwksUri = keys.JwksUri;
+        }
+        if (request.RequestObjectSigningAlg is not null)
+        {
+            var algError = DcrClientMetadata.ValidateRequestObjectSigningAlg(request.RequestObjectSigningAlg, _options.Jar);
+            if (algError is not null) { SetError(exchange, "invalid_client_metadata", algError, 400); return; }
+            app.Props.RequestObjectSigningAlg = request.RequestObjectSigningAlg;
+        }
 
         var redb = _context.GetRedbService(_redbName, exchange);
         await redb.SaveAsync(app).ConfigureAwait(false);
@@ -195,11 +220,13 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
             ClientName = app.name,
             RedirectUris = app.Props.RedirectUris,
             PostLogoutRedirectUris = app.Props.PostLogoutRedirectUris,
+            RequestUris = app.Props.RequestUris,
             ApplicationType = app.Props.ApplicationType,
             TokenEndpointAuthMethod = AuthMethodOf(app.Props),
             JsonWebKeySet = string.IsNullOrWhiteSpace(app.Props.JsonWebKeySet)
                 ? null : System.Text.Json.JsonDocument.Parse(app.Props.JsonWebKeySet).RootElement.Clone(),
             JsonWebKeySetUri = app.Props.JwksUri,
+            RequestObjectSigningAlg = app.Props.RequestObjectSigningAlg,
             GrantTypes = grantTypes.Length > 0 ? grantTypes : null,
             ResponseTypes = responseTypes.Length > 0 ? responseTypes : null,
             Scope = scopes.Length > 0 ? string.Join(' ', scopes) : null
@@ -209,11 +236,12 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
 
     /// <summary>
     /// The method the client authenticates with, as the server will check it: <c>none</c> for a public client,
-    /// <c>private_key_jwt</c> when it holds an inline key set and no secret, <c>client_secret_basic</c> otherwise.
+    /// <c>client_secret_basic</c> when it holds a secret, <c>private_key_jwt</c> when it holds keys and no secret.
     /// </summary>
     private static string AuthMethodOf(ApplicationProps props) =>
         props.ClientType == "public" ? "none"
-        : string.IsNullOrEmpty(props.ClientSecret) && !string.IsNullOrWhiteSpace(props.JsonWebKeySet)
+        : string.IsNullOrEmpty(props.ClientSecret)
+          && (!string.IsNullOrWhiteSpace(props.JsonWebKeySet) || !string.IsNullOrWhiteSpace(props.JwksUri))
             ? "private_key_jwt"
             : "client_secret_basic";
 

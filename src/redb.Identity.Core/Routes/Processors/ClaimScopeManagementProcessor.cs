@@ -55,14 +55,14 @@ internal sealed class ClaimScopeManagementProcessor : IProcessor
             case "list-assignments": await ListAssignments(redb, exchange); break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
 
     // ── Scope CRUD ──
 
-    private static async Task CreateScope(IRedbService redb, IExchange exchange)
+    private async Task CreateScope(IRedbService redb, IExchange exchange)
     {
         var request = exchange.In.Body as CreateClaimScopeRequest;
         if (request is null)
@@ -89,8 +89,12 @@ internal sealed class ClaimScopeManagementProcessor : IProcessor
         obj.Name = request.DisplayName ?? request.Name;
 
         try { await redb.SaveAsync(obj).ConfigureAwait(false); }
-        catch (redb.Core.Exceptions.RedbUniqueViolationException)
-        { SetError(exchange, "duplicate", $"ClaimScope '{request.Name}' already exists"); return; }
+        catch (redb.Core.Exceptions.RedbUniqueViolationException violation)
+        {
+            IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, violation);
+            SetError(exchange, "duplicate", $"ClaimScope '{request.Name}' already exists");
+            return;
+        }
 
         exchange.Out ??= new redb.Route.Core.Message();
         exchange.Out.Body = MapScope(obj);
@@ -159,6 +163,11 @@ internal sealed class ClaimScopeManagementProcessor : IProcessor
             || !long.TryParse(idVal.ToString(), out var id) || id <= 0)
         { SetError(exchange, "validation_error", "Id is required"); return; }
 
+        // Delete only a record of this resource: the typed load answers null for an unknown id
+        // and for the id of a record of another resource alike.
+        if (await redb.LoadAsync<ClaimScopeProps>(id).ConfigureAwait(false) is null)
+        { SetError(exchange, "not_found", "ClaimScope not found"); return; }
+
         // Cascade: delete all assignments referencing this scope, plus all mapper rules under it.
         var assignments = await redb.Query<ClaimScopeAssignmentProps>()
             .WhereRedb(o => o.Key == id).ToListAsync().ConfigureAwait(false);
@@ -179,7 +188,7 @@ internal sealed class ClaimScopeManagementProcessor : IProcessor
         await IdentityDeletionHelper.DeleteAsync(redb, bg, id).ConfigureAwait(false);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, cascadedAssignments = assignmentIds.Count, cascadedMappers = childMappers.Count };
+        exchange.Out.Body = new ClaimScopeDeletedResponse { CascadedAssignments = assignmentIds.Count, CascadedMappers = childMappers.Count };
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ClaimScopeDeleted;
         exchange.Properties["identity-event-data"] = new { Id = id };
     }
@@ -289,7 +298,7 @@ internal sealed class ClaimScopeManagementProcessor : IProcessor
         await IdentityDeletionHelper.DeleteAsync(redb, bg, assignmentId).ConfigureAwait(false);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ClaimScopeUnassigned;
         exchange.Properties["identity-event-data"] = new { ApplicationId = appId, ScopeId = scopeId };

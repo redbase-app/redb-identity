@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Soap;
 
@@ -115,7 +116,12 @@ internal static class WsTrust
         return string.IsNullOrEmpty(scope) ? null : scope;
     }
 
-    /// <summary>Base64 content of a <c>BinarySecurityToken</c>, or its raw text if it is not base64.</summary>
+    /// <summary>
+    /// Content of a <c>BinarySecurityToken</c>: decoded when it declares the <c>Base64Binary</c> encoding,
+    /// its raw text when it declares none. A declared base64 value must be an <c>xs:base64Binary</c>,
+    /// whose lexical form allows whitespace between characters but only zero unused bits in the last
+    /// one; a value that is not is the caller's error and faults with <c>wst:InvalidRequest</c>.
+    /// </summary>
     private static string Decode(XElement binarySecurityToken)
     {
         var raw = binarySecurityToken.Value.Trim();
@@ -124,8 +130,11 @@ internal static class WsTrust
         if (encoding is null || !encoding.EndsWith("Base64Binary", StringComparison.Ordinal))
             return raw;
 
-        try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(raw)); }
-        catch (FormatException) { return raw; }
+        var compact = string.Concat(raw.Where(c => c is not (' ' or '\t' or '\r' or '\n')));
+        if (!Base64Canonical.TryDecode(compact, out var bytes))
+            throw Fault.InvalidRequest("The BinarySecurityToken is declared Base64Binary but its content is not base64.");
+
+        return System.Text.Encoding.UTF8.GetString(bytes);
     }
 
     // ── building the answer ──────────────────────────────────

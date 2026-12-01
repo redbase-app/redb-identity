@@ -13,6 +13,7 @@ CREATE TABLE identity_audit_log (
     user_id      BIGINT,
     login        NVARCHAR(200),
     client_id    NVARCHAR(200),
+    actor_subject NVARCHAR(200),
     ip_address   NVARCHAR(50),
     user_agent   NVARCHAR(500),
     details      NVARCHAR(MAX),
@@ -44,6 +45,19 @@ IF NOT EXISTS (SELECT 1 FROM sys.columns
 IF NOT EXISTS (SELECT 1 FROM sys.columns
                WHERE object_id = OBJECT_ID('identity_audit_log') AND name = 'client_id')
     ALTER TABLE identity_audit_log ADD client_id NVARCHAR(200);
+
+-- actor_subject: two nodes starting at once may both see it missing; the one that loses the race gets error 2705
+-- (column names must be unique), which means it is there now.
+IF NOT EXISTS (SELECT 1 FROM sys.columns
+               WHERE object_id = OBJECT_ID('identity_audit_log') AND name = 'actor_subject')
+BEGIN
+    BEGIN TRY
+        ALTER TABLE identity_audit_log ADD actor_subject NVARCHAR(200);
+    END TRY
+    BEGIN CATCH
+        IF ERROR_NUMBER() <> 2705 THROW;
+    END CATCH;
+END;
 
 IF NOT EXISTS (SELECT 1 FROM sys.columns
                WHERE object_id = OBJECT_ID('identity_audit_log') AND name = 'ip_address')

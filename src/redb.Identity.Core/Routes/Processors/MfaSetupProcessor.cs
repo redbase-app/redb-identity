@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using redb.Identity.Contracts.Common;
+using redb.Identity.Contracts.Mfa;
 using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
 using redb.Route.Core;
@@ -46,11 +48,7 @@ internal sealed class MfaSetupProcessor : IProcessor
                 await RegenerateRecovery(mfaService, body, exchange, ct);
                 break;
             default:
-                exchange.Out.Body = new Dictionary<string, object?>
-                {
-                    ["error"] = "invalid_operation",
-                    ["error_description"] = $"Unknown MFA operation: {operation}"
-                };
+                exchange.Out.Body = Error("invalid_operation", $"Unknown MFA operation: {operation}");
                 break;
         }
     }
@@ -89,11 +87,11 @@ internal sealed class MfaSetupProcessor : IProcessor
         }
 
         var status = await mfaService.GetStatusAsync(userId, ct);
-        exchange.Out!.Body = new Dictionary<string, object?>
+        exchange.Out!.Body = new MfaStatusResponse
         {
-            ["enabled"] = status.Enabled,
-            ["methods"] = status.Methods,
-            ["recovery_codes_remaining"] = status.RecoveryCodesRemaining
+            Enabled = status.Enabled,
+            Methods = status.Methods,
+            RecoveryCodesRemaining = status.RecoveryCodesRemaining
         };
     }
 
@@ -117,25 +115,20 @@ internal sealed class MfaSetupProcessor : IProcessor
         // Surface setup error from the method (e.g. invalid phone/email).
         if (result.Extra is not null && result.Extra.TryGetValue("error", out var err) && err is string errStr)
         {
-            exchange.Out!.Body = Error("invalid_request", errStr);
+            var errCode = result.Extra.TryGetValue("error_code", out var code) && code is string c ? c : "invalid_request";
+            exchange.Out!.Body = Error(errCode, errStr);
             return;
         }
 
-        var response = new Dictionary<string, object?>
+        exchange.Out!.Body = new MfaSetupResponse
         {
-            ["method"] = result.MethodId,
-            ["secret_base32"] = result.SecretBase32,
-            ["qr_uri"] = result.QrUri,
+            Method = result.MethodId,
+            SecretBase32 = result.SecretBase32,
+            QrUri = result.QrUri,
             // B5: opaque encrypted setup token; client MUST send it back in the confirm call.
-            ["setup_token"] = result.SetupToken
+            SetupToken = result.SetupToken,
+            Extra = result.Extra
         };
-        if (result.Extra is not null)
-        {
-            foreach (var (k, v) in result.Extra)
-                response[k] = v;
-        }
-
-        exchange.Out!.Body = response;
     }
 
     private static async Task Confirm(
@@ -171,11 +164,7 @@ internal sealed class MfaSetupProcessor : IProcessor
             return;
         }
 
-        exchange.Out!.Body = new Dictionary<string, object?>
-        {
-            ["confirmed"] = true,
-            ["recovery_codes"] = recoveryCodes
-        };
+        exchange.Out!.Body = new MfaConfirmedResponse { RecoveryCodes = recoveryCodes };
     }
 
     private static async Task Disable(
@@ -192,10 +181,7 @@ internal sealed class MfaSetupProcessor : IProcessor
         }
 
         await mfaService.DisableAsync(userId, method, ct);
-        exchange.Out!.Body = new Dictionary<string, object?>
-        {
-            ["disabled"] = true
-        };
+        exchange.Out!.Body = new MfaDisabledResponse();
     }
 
     private static async Task RegenerateRecovery(
@@ -216,16 +202,9 @@ internal sealed class MfaSetupProcessor : IProcessor
             return;
         }
 
-        exchange.Out!.Body = new Dictionary<string, object?>
-        {
-            ["recovery_codes"] = codes
-        };
+        exchange.Out!.Body = new MfaRecoveryCodesResponse { RecoveryCodes = codes };
     }
 
-    private static Dictionary<string, object?> Error(string error, string description) =>
-        new()
-        {
-            ["error"] = error,
-            ["error_description"] = description
-        };
+    private static ErrorResponse Error(string error, string description) =>
+        new() { Error = error, ErrorDescription = description };
 }

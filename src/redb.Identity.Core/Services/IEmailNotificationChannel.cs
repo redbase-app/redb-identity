@@ -55,4 +55,7 @@ public static class IdentityEmailTemplates
     /// <summary>N4-7: change-of-e-mail confirmation link delivered to the NEW address.
     /// Vars: <c>userName</c>, <c>oldEmail</c>, <c>newEmail</c>, <c>confirmLink</c>, <c>ttlHours</c>.</summary>
     public const string ChangeEmail = "change-email";
+
+    /// <summary>The one-time code of e-mail MFA, at enrollment and at sign-in. Vars: <c>code</c>, <c>ttlMinutes</c>.</summary>
+    public const string MfaCode = "mfa-code";
 }

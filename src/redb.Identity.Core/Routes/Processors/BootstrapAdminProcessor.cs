@@ -280,8 +280,9 @@ internal sealed class BootstrapAdminProcessor : IProcessor
             {
                 await SetBootstrapCompletedAsync(redb, clientId, ct).ConfigureAwait(false);
             }
-            catch (redb.Core.Exceptions.RedbUniqueViolationException)
+            catch (redb.Core.Exceptions.RedbUniqueViolationException violation)
             {
+                IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, violation);
                 // Race lost — another caller's transaction committed the one-shot flag first
                 // (core ValueUnique index, V4-UNIQUE). Map to 410.
                 SetError(exchange, 410, "gone",
@@ -426,10 +427,8 @@ internal sealed class BootstrapAdminProcessor : IProcessor
     private static async Task<long> FindOrCreateGroupAsync(
         IRedbService redb, IGroupService groupService, string groupName, CancellationToken ct)
     {
-        var existing = await redb.Query<GroupProps>()
-            .WhereRedb(o => o.Name == groupName)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
+        // By the unique name key: names are unique across the tree, compared without case.
+        var existing = await groupService.FindGroupByNameAsync(groupName, ct).ConfigureAwait(false);
         if (existing is not null) return existing.Id;
 
         var created = await groupService

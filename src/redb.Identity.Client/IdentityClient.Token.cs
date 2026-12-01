@@ -21,12 +21,13 @@ public partial interface IIdentityClient
 
 public sealed partial class IdentityClient
 {
-    private const string ConnectBase = "/connect";
+    // Every endpoint here is the one the discovery document at IdentityClientOptions.Authority names.
 
     public async Task<TokenResponse> RequestTokenAsync(TokenRequest request, CancellationToken ct = default)
     {
         var form = ToFormFields(request);
-        using var resp = await _http.PostAsync($"{ConnectBase}/token", new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
+        var endpoint = await _discovery.GetEndpointAsync("token_endpoint", ct).ConfigureAwait(false);
+        using var resp = await _http.PostAsync(endpoint, new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<TokenResponse>(ct).ConfigureAwait(false);
     }
 
@@ -37,7 +38,8 @@ public sealed partial class IdentityClient
         if (clientId is not null) form.Add(new("client_id", clientId));
         if (clientSecret is not null) form.Add(new("client_secret", clientSecret));
 
-        using var resp = await _http.PostAsync($"{ConnectBase}/introspect", new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
+        var endpoint = await _discovery.GetEndpointAsync("introspection_endpoint", ct).ConfigureAwait(false);
+        using var resp = await _http.PostAsync(endpoint, new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<IntrospectionResponse>(ct).ConfigureAwait(false);
     }
 
@@ -48,13 +50,15 @@ public sealed partial class IdentityClient
         if (clientId is not null) form.Add(new("client_id", clientId));
         if (clientSecret is not null) form.Add(new("client_secret", clientSecret));
 
-        using var resp = await _http.PostAsync($"{ConnectBase}/revocation", new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
+        var endpoint = await _discovery.GetEndpointAsync("revocation_endpoint", ct).ConfigureAwait(false);
+        using var resp = await _http.PostAsync(endpoint, new FormUrlEncodedContent(form), ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);
     }
 
     public async Task<JsonElement> GetUserInfoAsync(CancellationToken ct = default)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"{ConnectBase}/userinfo");
+        var endpoint = await _discovery.GetEndpointAsync("userinfo_endpoint", ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         return await resp.ReadJsonAsync<JsonElement>(ct).ConfigureAwait(false);

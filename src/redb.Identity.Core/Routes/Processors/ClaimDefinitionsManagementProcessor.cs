@@ -69,7 +69,7 @@ internal sealed class ClaimDefinitionsManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -200,7 +200,7 @@ internal sealed class ClaimDefinitionsManagementProcessor : IProcessor
         if (obj is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"ClaimDefinition {id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"ClaimDefinition {id} not found" };
             return;
         }
 
@@ -220,7 +220,7 @@ internal sealed class ClaimDefinitionsManagementProcessor : IProcessor
         if (obj is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"ClaimDefinition {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"ClaimDefinition {request.Id} not found" };
             return;
         }
 
@@ -257,10 +257,18 @@ internal sealed class ClaimDefinitionsManagementProcessor : IProcessor
             return;
         }
 
+        // Delete only a record of this resource: the typed load answers null for an unknown id
+        // and for the id of a record of another resource alike.
+        if (await redb.LoadAsync<ClaimDefinitionProps>(id) is null)
+        {
+            SetError(exchange, "not_found", $"ClaimDefinition {id} not found");
+            return;
+        }
+
         await redb.DeleteAsync(new RedbObject<ClaimDefinitionProps> { id = id });
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
     }
 
     private static ClaimDefinitionResponse MapToResponse(RedbObject<ClaimDefinitionProps> obj) => new()
@@ -284,6 +292,6 @@ internal sealed class ClaimDefinitionsManagementProcessor : IProcessor
     private static void SetError(IExchange exchange, string code, string description)
     {
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { error = code, error_description = description };
+        exchange.Out.Body = new ErrorResponse { Error = code, ErrorDescription = description };
     }
 }

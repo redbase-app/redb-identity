@@ -22,6 +22,8 @@ namespace redb.Identity.Tests.Federation;
 /// </para>
 /// </summary>
 [Collection("MockOidcE2E")]
+[Trait("Category", "Integration")]
+[Trait("Requires", "MockOAuth2")]
 public class H8FederationPolishTests
 {
     private readonly MockOidcE2EFixture _fx;
@@ -33,15 +35,7 @@ public class H8FederationPolishTests
         _out = output;
     }
 
-    private bool EnsureReady()
-    {
-        if (!_fx.IsServerAvailable)
-        {
-            _out.WriteLine("[SKIP] Postgres + mock-oauth2-server fixture not initialized.");
-            return false;
-        }
-        return true;
-    }
+    private void EnsureReady() => _fx.RequireServer();
 
     // ═══════════════════════════════════════════════
     //  H8 — Admin CRUD over PROPS-stored federation providers
@@ -50,7 +44,7 @@ public class H8FederationPolishTests
     [Fact]
     public async Task AdminCrud_RoundTrips_ProviderAndEncryptsSecret()
     {
-        if (!EnsureReady()) return;
+        EnsureReady();
 
         var providerId = $"h8-test-{Guid.NewGuid():N}"[..16];
         var clientSecret = "super-secret-" + Guid.NewGuid().ToString("N");
@@ -137,7 +131,7 @@ public class H8FederationPolishTests
     [Fact]
     public async Task AdminCrud_RejectsDuplicateProviderId()
     {
-        if (!EnsureReady()) return;
+        EnsureReady();
 
         var providerId = $"h8-dup-{Guid.NewGuid():N}"[..16];
         var req = new redb.Identity.Contracts.Federation.CreateFederationProviderRequest
@@ -151,12 +145,9 @@ public class H8FederationPolishTests
         await Forward(IdentityEndpoints.ManageFederationProviders, "create", req);
 
         var dup = await Forward(IdentityEndpoints.ManageFederationProviders, "create", req);
-        dup.Should().NotBeNull();
-        // SetError builds an anonymous { error, error_description } object — read via reflection.
-        var errorProp = dup!.GetType().GetProperty("error");
-        errorProp.Should().NotBeNull("duplicate ProviderId must return an error envelope");
-        var errorValue = errorProp!.GetValue(dup) as string;
-        errorValue.Should().Be("conflict");
+        var error = dup.Should().BeOfType<redb.Identity.Contracts.Common.ErrorResponse>(
+            "duplicate ProviderId must return an error document").Subject;
+        error.Error.Should().Be("duplicate");
     }
 
     // ═══════════════════════════════════════════════
@@ -166,7 +157,7 @@ public class H8FederationPolishTests
     [Fact]
     public async Task LinkAndUnlink_LastCredentialGuard_BlocksWhenNoPassword()
     {
-        if (!EnsureReady()) return;
+        EnsureReady();
 
         var loginService = _fx.ServiceProvider.GetRequiredService<LoginService>();
 
@@ -231,7 +222,7 @@ public class H8FederationPolishTests
     [Fact]
     public async Task MultiProvider_ReverseLookup_FindsCorrectUser()
     {
-        if (!EnsureReady()) return;
+        EnsureReady();
 
         var loginService = _fx.ServiceProvider.GetRequiredService<LoginService>();
 

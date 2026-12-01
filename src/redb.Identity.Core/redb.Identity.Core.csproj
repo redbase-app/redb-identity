@@ -50,26 +50,24 @@
     <ProjectReference Include="..\redb.Identity.DataProtection\redb.Identity.DataProtection.csproj" />
     <PackageReference Include="redb.Core" />
     <!--
-      Tsak ships these connectors and their transitive dependencies (StackExchange.Redis,
-      Pipelines.Sockets.Unofficial, …) in Libs/shared/ and loads them into the host
-      Default ALC. The Identity module is built against them but MUST NOT carry private
-      copies into its .tpkg, otherwise type identity collides with the host-provided
-      assemblies and DI registrations get duplicated.
+      Normal dependencies: a host that embeds Identity from NuGet needs these assemblies at run
+      time. Under Tsak the worker already provides them (connectors such as Redis and Mail with
+      their dependencies in Libs/shared, the rest in its bin), and the .tpkg carries no second
+      copy because scripts/pack-tpkg.ps1 leaves out, by name, every assembly the worker provides.
+      A private copy inside a .tpkg would split type identity and duplicate DI registrations.
     -->
     <PackageReference Include="redb.Route.Core" />
     <PackageReference Include="redb.Route.Redis" />
     <PackageReference Include="redb.Route.Mail" />
-    <!-- W1: outbound HTTP transport for webhook delivery. Tsak ships
-         redb.Route.Http in Libs/shared/ (mounted into the Default ALC by the
-         HTTP facade module), so we reference it compile-only with
-         Private=false to avoid bundling a private copy that would clash. -->
+    <!-- W1: outbound HTTP transport for webhook delivery. Under Tsak the worker provides it and
+         pack-tpkg leaves it out of the .tpkg, as above. -->
     <PackageReference Include="redb.Route.Http" />
     <!--
       Tsak host SPI. Identity implements IModuleHealthContributor, which — together with
       HealthStatus — lives in the lightweight redb.Tsak.Contracts assembly. Referencing only
       Contracts (NOT redb.Tsak.Core) keeps the whole Tsak host graph — Route.Http, Route.Sql,
-      Quartz, the redb providers — out of Identity's compile graph. Compile-time only; the Tsak
-      host supplies the assembly at runtime.
+      Quartz, the redb providers — out of Identity's graph. A normal dependency: an embedding host
+      needs it at run time; under Tsak the worker provides it and pack-tpkg leaves it out.
     -->
     <PackageReference Include="redb.Tsak.Contracts" />
   </ItemGroup>
@@ -84,6 +82,9 @@
     <EmbeddedResource Include="sql/audit/pg_create_table.sql" />
     <EmbeddedResource Include="sql/audit/mssql_create_table.sql" />
     <EmbeddedResource Include="sql/audit/sqlite_create_table.sql" />
+    <EmbeddedResource Include="sql/events/pg.sql" />
+    <EmbeddedResource Include="sql/events/mssql.sql" />
+    <EmbeddedResource Include="sql/events/sqlite.sql" />
   </ItemGroup>
 
   <ItemGroup>

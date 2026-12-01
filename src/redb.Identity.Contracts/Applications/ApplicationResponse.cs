@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Contracts.Applications;
 
@@ -120,6 +121,10 @@ public sealed class ApplicationResponse
     [JsonPropertyName("accessTokenAudiences")]
     public string[]? AccessTokenAudiences { get; set; }
 
+    /// <summary>OIDC Dynamic Client Registration 1.0 §2 <c>request_uris</c>: registered JAR <c>request_uri</c> values.</summary>
+    [JsonPropertyName("requestUris")]
+    public string[]? RequestUris { get; set; }
+
     /// <summary>A.6: RFC 9101 — JWT signing alg for the request object. Advisory.</summary>
     [JsonPropertyName("requestObjectSigningAlg")]
     public string? RequestObjectSigningAlg { get; set; }
@@ -168,6 +173,7 @@ public sealed class ApplicationResponse
     /// secrets are stored as BCrypt hashes and cannot be recovered. Callers must
     /// persist the value immediately; subsequent reads will never expose it again.
     /// </summary>
+    [OneTimeSecret]
     [JsonPropertyName("newSecret")]
     public string? NewSecret { get; set; }
 }

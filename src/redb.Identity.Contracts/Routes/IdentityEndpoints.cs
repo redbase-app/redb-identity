@@ -380,6 +380,10 @@ public static class IdentityEndpoints
         public const string ManageFederationProviders = "identity-manage-federation-providers";
 
         public const string Events = "identity-events";
+        /// <summary>The timer route that sends the due outbox deliveries (webhooks and audit targets).</summary>
+        public const string WebhookDelivery = "identity-webhook-delivery";
+        /// <summary>The timer route that deletes finished outbox rows past their retention.</summary>
+        public const string DeliveryCleanup = "identity-delivery-cleanup";
         public const string Audit = "identity-audit";
 
         // Phase 9d cross-context broker route ids.

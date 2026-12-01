@@ -10,6 +10,8 @@ namespace redb.Identity.Client;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
+    internal const string AuthorityOption = "IdentityClientOptions.Authority";
+
     /// <summary>
     /// Register <see cref="IIdentityClient"/> as a typed <see cref="HttpClient"/>.
     /// Note: <see cref="IAccessTokenProvider"/> is NOT registered here — consumer must
@@ -19,7 +21,10 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services,
         Action<IdentityClientOptions> configure)
     {
-        services.Configure(configure);
+        services.AddOptions<IdentityClientOptions>()
+            .Configure(configure)
+            .Validate(o => o.Authority is { IsAbsoluteUri: true }, AuthorityDiscovery.MissingAuthorityMessage(AuthorityOption))
+            .ValidateOnStart();
         services.AddTransient<BearerTokenHandler>();
         services.AddHttpClient<IIdentityClient, IdentityClient>((sp, http) =>
         {

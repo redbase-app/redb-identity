@@ -3,9 +3,8 @@
   <PropertyGroup>
     <!-- Tests pin ONE TFM. Directory.Build.props sets TargetFrameworks (plural) for the libraries,
          and when both are set MSBuild takes the plural one, so a bare single declaration here is
-         silently ignored: the tests would multi-target onto net10-only app projects (NU1201) or
-         compile down to a TFM lacking net9+ APIs such as Convert.ToHexStringLower. Clearing the
-         plural form is what actually pins one TFM. -->
+         silently ignored: the tests would multi-target onto the net10-only app project (NU1201).
+         Clearing the plural form is what actually pins one TFM. -->
     <TargetFrameworks></TargetFrameworks>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>

@@ -5,6 +5,7 @@ using redb.Identity.Contracts.Routes;
 using redb.Identity.Contracts.Webhooks;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Services;
+using redb.Identity.Core.Module;
 using redb.Route.Abstractions;
 using redb.Route.RedbCore.Extensions;
 
@@ -23,11 +24,14 @@ internal sealed class WebhookManagementProcessor : IProcessor
     private readonly IRouteContext _context;
     private readonly string? _redbName;
     private readonly ILogger<WebhookManagementProcessor> _logger;
+    private readonly redb.Identity.Core.Events.WebhookSubscriptionCache? _cache;
 
-    public WebhookManagementProcessor(IRouteContext context, string? redbName, ILogger<WebhookManagementProcessor> logger)
+    public WebhookManagementProcessor(IRouteContext context, string? redbName, ILogger<WebhookManagementProcessor> logger,
+        redb.Identity.Core.Events.WebhookSubscriptionCache? cache = null)
     {
         _context = context;
         _redbName = redbName;
+        _cache = cache;
         _logger = logger;
     }
 
@@ -45,10 +49,17 @@ internal sealed class WebhookManagementProcessor : IProcessor
             case "update":         await Update(svc, exchange, ct); break;
             case "delete":         await Delete(svc, exchange, ct); break;
             case "rotate-secret":  await RotateSecret(svc, exchange, ct); break;
+            case "list-deliveries": await ListDeliveries(redb, exchange, ct); break;
+            case "redeliver":      await Redeliver(redb, exchange, ct); break;
             default:
                 SetError(exchange, "invalid_operation", $"Unknown operation: {operation}");
                 break;
         }
+
+        // Events read the enabled subscriptions from a cache; a change made here must reach them at
+        // once on this node (other nodes within Delivery.SubscriptionCache).
+        if (operation is "create" or "update" or "delete" or "rotate-secret")
+            _cache?.Invalidate();
     }
 
     private async Task List(WebhookSubscriptionService svc, IExchange exchange, CancellationToken ct)
@@ -120,6 +131,7 @@ internal sealed class WebhookManagementProcessor : IProcessor
     {
         var id = ExtractLongFromBody(exchange, "id");
         if (id is null) { SetError(exchange, "validation_error", "id is required"); return; }
+
         // The management controller forwards the update as a dictionary (the id from the path next to
         // the fields of the body); the fields are read from it. Requiring a typed request here refused
         // every update that came over HTTP.
@@ -151,7 +163,7 @@ internal sealed class WebhookManagementProcessor : IProcessor
                 ct).ConfigureAwait(false);
 
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { success = true };
+            exchange.Out.Body = new SuccessResponse();
 
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.WebhookSubscriptionUpdated;
             exchange.Properties["identity-event-data"] = new { WebhookId = id.Value };
@@ -173,7 +185,7 @@ internal sealed class WebhookManagementProcessor : IProcessor
         await svc.DeleteAsync(id.Value, ct).ConfigureAwait(false);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.WebhookSubscriptionDeleted;
         exchange.Properties["identity-event-data"] = new { WebhookId = id.Value };
@@ -189,7 +201,7 @@ internal sealed class WebhookManagementProcessor : IProcessor
             var obj = await svc.GetAsync(id.Value, ct).ConfigureAwait(false);
             exchange.Out ??= new redb.Route.Core.Message();
             exchange.Out.Body = obj is null
-                ? new { success = true, hmacSecret = newSecret }
+                ? new WebhookSecretRotatedResponse { HmacSecret = newSecret }
                 : MapToResponse(obj, includeSecret: true);
 
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.WebhookSubscriptionSecretRotated;
@@ -200,6 +212,81 @@ internal sealed class WebhookManagementProcessor : IProcessor
             SetError(exchange, "not_found", ex.Message);
         }
     }
+
+    /// <summary>
+    /// The rows of the delivery outbox (webhooks and audit targets), newest first, without their payload.
+    /// Filters: <c>status</c>, <c>kind</c>, <c>destination</c> (a subscription id or an audit target name).
+    /// </summary>
+    private async Task ListDeliveries(IRedbService redb, IExchange exchange, CancellationToken ct)
+    {
+        var body = exchange.In.Body as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+        var offset = Math.Max(0, ExtractInt(body, "offset") ?? 0);
+        var count = Math.Clamp(ExtractInt(body, "count") ?? 25, 1, 200);
+        var status = body.GetValueOrDefault("status")?.ToString() ?? "";
+        var kind = body.GetValueOrDefault("kind")?.ToString() ?? "";
+        var destination = body.GetValueOrDefault("destination")?.ToString() ?? "";
+
+        var items = await Store(redb, exchange).ListAsync(status, kind, destination, count, offset, ct).ConfigureAwait(false);
+        exchange.Out ??= new redb.Route.Core.Message();
+        exchange.Out.Body = new WebhookDeliveryPage
+        {
+            Items = items.Select(d => new WebhookDeliveryItem
+            {
+                Id = d.Id,
+                DeliveryId = Text(d.DeliveryId),
+                EventId = Text(d.EventId),
+                Kind = d.Kind,
+                Destination = d.Destination,
+                EventType = d.EventType,
+                Status = d.Status,
+                Attempts = d.Attempts,
+                LastError = d.LastError,
+                CreatedAt = d.CreatedAt,
+                NextAttemptAt = d.NextAttemptAt,
+                FinishedAt = d.FinishedAt,
+            }).ToList(),
+            Offset = offset,
+            Count = count,
+        };
+    }
+
+    /// <summary>
+    /// A failed or cancelled delivery is sent again from its first attempt: 404 for an unknown id, 409 for a
+    /// row that is pending or delivered. A webhook to a subscription that is gone, or an audit target no
+    /// longer configured, ends cancelled again. A redelivery raises
+    /// <see cref="IdentityAuditEventIds.WebhookDeliveryRedelivered"/>; a refused one raises nothing.
+    /// </summary>
+    private async Task Redeliver(IRedbService redb, IExchange exchange, CancellationToken ct)
+    {
+        var id = ExtractLongFromBody(exchange, "id");
+        if (id is null) { SetError(exchange, "validation_error", "id is required"); return; }
+
+        var store = Store(redb, exchange);
+        if (await store.RedeliverAsync(id.Value, ct).ConfigureAwait(false))
+        {
+            exchange.Out ??= new redb.Route.Core.Message();
+            exchange.Out.Body = new SuccessResponse();
+            exchange.Properties["identity-event-type"] = IdentityAuditEventIds.WebhookDeliveryRedelivered;
+            exchange.Properties["identity-event-data"] = new { OutboxId = id.Value };
+            return;
+        }
+        var status = await store.StatusOfAsync(id.Value, ct).ConfigureAwait(false);
+        if (status is null) SetError(exchange, "not_found", $"Delivery {id} not found");
+        else SetError(exchange, "conflict", $"Delivery {id} is {status}; only a failed or cancelled delivery is sent again");
+    }
+
+    private redb.Identity.Core.Events.IdentityEventStore Store(IRedbService redb, IExchange exchange)
+        => new(redb, _context.GetIdentityService<redb.Core.Query.ISqlDialect>(exchange));
+
+    private static string? Text(object? id) => id switch
+    {
+        null => null,
+        Guid g => g.ToString("D"),
+        _ => id.ToString(),
+    };
+
+    private static int? ExtractInt(Dictionary<string, object?> dict, string field)
+        => dict.TryGetValue(field, out var v) && v is not null && int.TryParse(v.ToString(), out var parsed) ? parsed : null;
 
     private static long? ExtractLongFromBody(IExchange exchange, string field)
     {
@@ -230,6 +317,6 @@ internal sealed class WebhookManagementProcessor : IProcessor
     private static void SetError(IExchange exchange, string code, string description)
     {
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { error = code, error_description = description };
+        exchange.Out.Body = new ErrorResponse { Error = code, ErrorDescription = description };
     }
 }

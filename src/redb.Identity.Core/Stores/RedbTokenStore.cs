@@ -441,9 +441,9 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
             return 0;
 
         foreach (var target in targets)
-            target.Props.Status = OpenIddictConstants.Statuses.Revoked;
+            TokenStatus.Set(target, OpenIddictConstants.Statuses.Revoked);
 
-        // Single batch save — ChangeTracking diffs and updates only Status field.
+        // Single batch save: ChangeTracking writes only the changed Status value and the row's value_bool.
         await _redb.SaveAsync(targets).ConfigureAwait(false);
         return targets.Count;
     }
@@ -463,7 +463,7 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
             return 0;
 
         foreach (var target in targets)
-            target.Props.Status = OpenIddictConstants.Statuses.Revoked;
+            TokenStatus.Set(target, OpenIddictConstants.Statuses.Revoked);
 
         await _redb.SaveAsync(targets).ConfigureAwait(false);
         RefreshCachesAfterBulkUpdate(targets);
@@ -485,7 +485,7 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
             return 0;
 
         foreach (var target in targets)
-            target.Props.Status = OpenIddictConstants.Statuses.Revoked;
+            TokenStatus.Set(target, OpenIddictConstants.Statuses.Revoked);
 
         await _redb.SaveAsync(targets).ConfigureAwait(false);
         RefreshCachesAfterBulkUpdate(targets);
@@ -507,7 +507,7 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
             return 0;
 
         foreach (var target in targets)
-            target.Props.Status = OpenIddictConstants.Statuses.Revoked;
+            TokenStatus.Set(target, OpenIddictConstants.Statuses.Revoked);
 
         await _redb.SaveAsync(targets).ConfigureAwait(false);
         RefreshCachesAfterBulkUpdate(targets);
@@ -623,7 +623,7 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
         RedbObject<TokenProps> token, string? status, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(token);
-        token.Props.Status = status;
+        TokenStatus.Set(token, status);
         return default;
     }
 

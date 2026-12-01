@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Contracts.Routes;
 using redb.Identity.Contracts.Users;
 using redb.Identity.Management;
@@ -64,8 +65,7 @@ public class DisabledFeatureEndpointTests
     {
         var result = await _sut.Register(Request());
 
-        var error = result.Should().NotBeNull().And.Subject
-            .GetType().GetProperty("error")!.GetValue(result) as string;
+        var error = result.Should().BeOfType<ErrorResponse>().Subject.Error;
         error.Should().Be("not_found",
             "the deployment does not expose this operation, which is a 404 and not an error the "
             + "caller can do anything about");

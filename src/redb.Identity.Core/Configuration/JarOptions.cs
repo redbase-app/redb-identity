@@ -81,6 +81,19 @@ public sealed class JarOptions
     public bool EnableRequestUri { get; set; } = true;
 
     /// <summary>
+    /// Fetch a <c>request_uri</c> only when it equals one of the client's registered <c>request_uris</c>
+    /// (OIDC Dynamic Client Registration 1.0 §2), compared exactly: the whole value, query and fragment included.
+    /// A client without registered values cannot use <c>request_uri</c>; an inline <c>request</c> is not affected.
+    /// Discovery publishes the value as <c>require_request_uri_registration</c>. Default: <see langword="true"/>.
+    /// <para>
+    /// With <see langword="false"/> a client that registered values is still held to them, and a client without
+    /// any may use any address, as before 4.8.0; every such use is logged as a warning naming the client, so the
+    /// clients to register can be found before this is switched back on.
+    /// </para>
+    /// </summary>
+    public bool RequireRequestUriRegistration { get; set; } = true;
+
+    /// <summary>
     /// Timeout for fetching a <c>request_uri</c>. Default: 5 seconds — an authorization request is
     /// blocked on it.
     /// </summary>

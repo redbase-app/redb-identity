@@ -7,7 +7,7 @@ Documentation and articles: <https://redbase.app>
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue)](https://github.com/redbase-app/redb-identity/blob/main/LICENSE)
 [![Website](https://img.shields.io/badge/docs-redbase.app-orange)](https://redbase.app)
-[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-purple)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-purple)](https://dotnet.microsoft.com)
 [![Providers](https://img.shields.io/badge/storage-PostgreSQL%20%7C%20MSSQL%20%7C%20SQLite-336791)](#provider-matrix-zero-code-changes-between-rows)
 [![NuGet: redb.Identity.Core](https://img.shields.io/nuget/v/redb.Identity.Core?label=nuget%3A%20Core&color=004880)](https://www.nuget.org/packages/redb.Identity.Core)
 [![NuGet: redb.Identity.Http](https://img.shields.io/nuget/v/redb.Identity.Http?label=nuget%3A%20Http&color=004880)](https://www.nuget.org/packages/redb.Identity.Http)
@@ -48,7 +48,7 @@ Further documents: [DEPLOYMENT.md](DEPLOYMENT.md) (images, archives, ports, secr
 | HTTP / gRPC / RabbitMQ / SignalR endpoints | Drop in the matching facade `.tpkg`. Each facade is a thin transport bridge — no business logic. |
 | A drop-in user / group / scope / client / consent / audit / session store | Built-in storage via [redb.Core](https://github.com/redbase-app/redb) typed `*Props` objects. Code-first schemes, no migrations. |
 | Multi-instance / cluster deployment | DataProtection key-ring + signing keys shared through redb object store. Cleanup timers run leader-only via `.Cluster(true)`. |
-| Modern MFA | TOTP (RFC 6238) + SMS/Email OTP + WebAuthn (FIDO2) + Recovery codes. |
+| Modern MFA | TOTP (RFC 6238) + SMS/Email OTP + WebAuthn (FIDO2) + Recovery codes. E-mail codes go out through the SMTP channel (`Smtp.Enabled`) or the host's own e-mail channel; SMS OTP needs a delivery channel registered by the host, and none ships. |
 | Self-service for end users | `/me/profile`, `/me/sessions`, `/me/mfa`, `/me/webauthn`, `/me/consents`, `/me/federated`. |
 | Federation | OIDC / GitHub external providers, stored as redb props objects, admin CRUD. |
 | Backchannel logout that works across replicas | RFC 8417-style revoked-SID list (`/revoked-sids/add` + `/since`) + push-and-poll fallback. |
@@ -144,10 +144,52 @@ pwsh scripts/pack-tpkg.ps1 -TsakModules <tsak-worker>/modules
 
 The worker loads every package it finds in `modules/` together with `context.json`.
 
+### Host Identity in your own process
+
+Without a Tsak worker, reference `redb.Identity.Core.Module`, the facades you serve (for example
+`redb.Identity.Http`) and one redb provider package; everything else comes with them. For SQLite take
+`redb.SQLite.Pro`: it runs in C# alone. `redb.SQLite` (Free) needs the native extension its package ships for
+linux-x64, linux-arm64 and win-x64, so it runs only on those. For PostgreSQL take `redb.Postgres` or
+`redb.Postgres.Pro`. Then start Identity with one call:
+
+```csharp
+var services = new ServiceCollection();
+services.AddLogging(b => b.AddConsole());
+services.AddSingleton<IConfiguration>(configuration);
+services.AddRedbPro(o => o.UseSqlite("Data Source=identity.db"));   // or AddRedb(o => o.UsePostgres(cs))
+services.AddRedbIdentityHost();        // HTTP server manager and direct-vm registry
+await using var provider = services.BuildServiceProvider();
+
+await using var identity = await RedbIdentityHost.StartAsync(provider, configuration,
+    redb.Identity.Http.InitRoute.main);
+```
+
+`configuration` holds the same two sections a worker hands the modules:
+
+```json
+{
+  "Identity": { "Issuer": "https://id.example.com/", "UsePropsSigningKeyStore": true },
+  "IdentityTransport": { "Http": { "PublicPort": 5002 } }
+}
+```
+
+`StartAsync` checks the host and the configuration first and fails, naming the missing registration or key, when
+logging or `AddRedbIdentityHost()` is absent, `Identity:Issuer` is missing or not an absolute URI, no key source is
+set (`Identity:UsePropsSigningKeyStore` keeps the keys in redb; `Identity:AllowEphemeralKeys` is for development, the
+keys die with the process) or a facade is given without `IdentityTransport`. Then it runs the core module and the
+facades in the order given, starts them (schema and seed data on the first start, then the ports open) and fails if
+a route did not start. It returns the running host; disposing it stops the routes, lets running requests finish,
+closes the ports and disposes Identity's services. Options registered in your own container
+(`AddRedbIdentityServer`) are not read and are refused at start: settings come from the sections only.
+
+A service that calls the management API needs a client of its own. `Identity:SeedBackchannelClient` creates one at
+start (`Enabled`, `ClientId`, `ClientSecret`, `Scopes`, for example `identity:manage`); it takes a token with the
+`client_credentials` grant at `/connect/token`. A management call without a token is answered `401`.
+
 ### Configure
 
-Settings come from the Tsak layered configuration, one bucket per context. The full annotated file ships as
-`context.sample.json`; the minimum is the issuer, which both the engine and the HTTP facade need:
+Settings come from the Tsak layered configuration, one bucket per context. The images and archives ship an
+annotated `context.json`; the minimum is the issuer, which both the engine and the HTTP facade need:
 
 ```jsonc
 {
@@ -168,6 +210,9 @@ Settings come from the Tsak layered configuration, one bucket per context. The f
 }
 ```
 
+Both HTTP listeners bind to `IdentityTransport:Http:Host` (default `0.0.0.0`, every interface); `127.0.0.1` keeps
+them on the loopback for a host behind a local reverse proxy. The gRPC and SOAP facades take `Host` the same way.
+
 Secrets go to environment variables, never to `context.json`:
 
 ```
@@ -175,6 +220,28 @@ Tsak__Contexts__identity.core__Override__Identity__RecoveryCodePepper=...
 Tsak__Contexts__identity.core__Override__Identity__FederationProviders__0__ClientSecret=...
 Tsak__Contexts__identity.core__Override__Identity__Ldap__Providers__0__BindPassword=...
 ```
+
+### Rotating the recovery-code pepper
+
+`Identity:RecoveryCodePepper` is mixed into the hashes of the MFA recovery codes and of the password-reset,
+e-mail-verification and change-e-mail links. A new value alone would void every unused recovery code and every open
+link, so the old value stays listed in `Identity:RecoveryCodePreviousPeppers` for verification:
+
+1. Generate a new value: 32 random bytes, base64 (`openssl rand -base64 32`).
+2. On every node at once, set `RecoveryCodePepper` to the new value and add the old one to
+   `RecoveryCodePreviousPeppers` (`Tsak__Contexts__identity.core__Override__Identity__RecoveryCodePreviousPeppers__0=...`),
+   then restart. A node that runs without the old value refuses what was issued under it.
+3. Everything new is hashed with the new value. While previous values are listed, the leader logs once after start
+   and then daily, per previous pepper id, how many users still hold recovery codes hashed with it (ids and counts
+   only).
+4. Remove an old value, again on every node at once, when its count is 0 and the longest link lifetime has passed
+   since the rotation (24 hours with the default e-mail-verification TTL). Recovery codes do not expire: users who
+   still hold old codes keep them working only while the old value is listed, and lose them when it goes; they can
+   regenerate their codes before that.
+
+Several rotations stack: the list holds every value that is still needed. Keep it short: while previous values are
+listed, a recovery-code attempt against a set without a pepper id (issued before 4.8.0) costs one PBKDF2 per code for the
+current pepper and one more for each listed value, so remove a value as soon as its count reaches 0.
 
 ### First administrator
 
@@ -490,7 +557,7 @@ This is what makes the `.tpkg` story honest: the two packages are independently 
 │        ↑                                                                   │
 │        redb stores (RedbTokenStore, RedbApplicationStore, ...)             │
 │    .EndTraced()                                                            │
-│    .WireTap("direct-vm://identity-events")  ← audit + multicast            │
+│    .WireTap("direct-vm://identity-events")  ← audit + outbox (targets)      │
 └────────────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
@@ -659,7 +726,7 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 | **7009** | Token Revocation | Always 200 (§2.1), idempotent re-revocation, refresh-token rotation. |
 | **7591** | Dynamic Client Registration | `POST /connect/register`, optional initial access token (§1.2). |
 | **7592** | DCR Management Protocol | `GET/PUT/DELETE /connect/register/{client_id}` with `registration_access_token`. |
-| **7521 / 7523** | Assertion Framework + JWT Bearer client authentication | `private_key_jwt` — DCR accepts `token_endpoint_auth_method=private_key_jwt` with inline `jwks`; `/connect/token` + `/connect/introspect` authenticate via an RS256-signed client assertion (RFC 7521 §4.2 / RFC 7523 §2.2); advertised in discovery `token_endpoint_auth_methods_supported`. Assertions follow draft-ietf-oauth-rfc7523bis: `typ` header `client-authentication+jwt` and the issuer as `aud`, for every endpoint ([UPGRADING.md](UPGRADING.md#client-assertions-private_key_jwt-client_secret_jwt)). Tampered signature → 401 `invalid_client`. Pinned by `demo_private_key_jwt`. |
+| **7521 / 7523** | Assertion Framework + JWT Bearer client authentication | `private_key_jwt` — DCR accepts `token_endpoint_auth_method=private_key_jwt` with inline `jwks` or a `jwks_uri` (see "Client keys at `jwks_uri`" below); `/connect/token` + `/connect/introspect` authenticate via an RS256-signed client assertion (RFC 7521 §4.2 / RFC 7523 §2.2); advertised in discovery `token_endpoint_auth_methods_supported`. Assertions follow draft-ietf-oauth-rfc7523bis: `typ` header `client-authentication+jwt` and the issuer as `aud`, for every endpoint ([UPGRADING.md](UPGRADING.md#client-assertions-private_key_jwt-client_secret_jwt)). Tampered signature → 401 `invalid_client`. Pinned by `demo_private_key_jwt`. |
 | **7636** | PKCE | `S256` mandated; `plain` rejected per OAuth 2.1 / RFC 7636 §4.2. |
 | **7662** | Token Introspection | Answers only a client the token concerns: one in its `aud` or the client it was issued to; any other caller gets `active: false` (§2.2). A resource server is put into the audience through the `Resources` of the scopes its callers request. |
 | **8252** | OAuth 2.0 for Native Apps (BCP 212) | Private-use URI scheme redirect (§7.1); loopback IP redirect (§7.3) on `127.0.0.1` / `[::1]` with any port (`AllowLoopbackRedirectPortWildcard`, on by default); `application_type=native` and `token_endpoint_auth_method=none` accepted by DCR (`Register_NativeApp_SetsApplicationType`). |
@@ -668,9 +735,20 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 | **8693** | Token Exchange (opt-in) | `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` on OpenIddict's built-in grant, switched on by `EnableTokenExchange`; delegation + impersonation. Subject and actor tokens are access tokens; a token bound to a presenter can be exchanged only by that client, and a token of a disabled or deleted user is refused with `invalid_grant`. |
 | **8707** | Resource Indicators | `resource` on `/connect/authorize`, `/connect/par` and token exchange: an absolute URI listed in a scope's `Resources`, with the client's `rsrc:<resource>` permission, otherwise `invalid_target` ([UPGRADING.md](UPGRADING.md#resource-parameter)). The access-token `aud` is composed from the same model (see RFC 9068). |
 | **9068** | JWT Profile for OAuth 2.0 Access Tokens | `typ: at+jwt` header (OpenIddict's default for access tokens; id_tokens stay `JWT`, internal tokens carry private `oi_*+jwt` types, so token-type confusion is structurally impossible). Required claims `iss`/`exp`/`aud`/`sub`/`client_id`/`iat`/`jti` plus `auth_time`/`acr`/`amr`, `scope`, and `roles`/`groups` under the §2.2.3 SCIM names. `aud` (§2.2/§3) is composed by `AttachAccessTokenResources`: Resources of the granted scopes ∪ the application's `AccessTokenAudiences`, the OP's own audience for `identity:*` scopes, `{issuer}/resources` (or `DefaultAccessTokenAudience`) as the default resource indicator, plus the requesting `client_id` (so the issuing client may introspect its own token — OpenIddict admits only audience members to introspection). The local validation stack behind the management API verifies `aud` (§4) — a token minted for another API is refused with 401. Pinned by `FullStackAccessTokenAudienceTests`. Note: with the default access-token encryption on, external resource servers see a JWE — set `DisableAccessTokenEncryption` for third-party RFC 9068 validation. |
-| **9101** | JAR — JWT-Secured Authorization Request | `/connect/authorize` accepts a signed `request` object, resolves the client's keys, verifies the signature and takes the parameters from inside the JWT with §6.1 precedence (inner values win; outer values not repeated inside are dropped). `ValidateRequestObjectHandler` **replaces** OpenIddict's built-in `ValidateRequestParameter` / `ValidateRequestUriParameter`, which reject both unconditionally. Opt-in via `Features.EnableJar` (default `false` → `request_not_supported`, byte-identical to releases before the flag existed); `request_uri` fetching is a second switch (`Jar.EnableRequestUri`) behind `OutboundUrlGuard`, while PAR-issued `urn:ietf:params:oauth:request_uri:` values stay with OpenIddict. Unsigned `alg:none` objects are refused with the flag on or off. Discovery advertises `request_parameter_supported` / `request_uri_parameter_supported` / `request_object_signing_alg_values_supported` only while the flag is on — the server never announces a mode it will not serve. Signing-algorithm mismatch against the client's registered hint is `LogOnly` or `Enforce`. Pinned by 15 tests in `ValidateRequestObjectHandlerTests`. |
+| **9101** | JAR — JWT-Secured Authorization Request | `/connect/authorize` accepts a signed `request` object, resolves the client's keys, verifies the signature and takes the parameters from inside the JWT with §6.1 precedence (inner values win; outer values not repeated inside are dropped). `ValidateRequestObjectHandler` **replaces** OpenIddict's built-in `ValidateRequestParameter` / `ValidateRequestUriParameter`, which reject both unconditionally. Opt-in via `Features.EnableJar` (default `false` → `request_not_supported`, byte-identical to releases before the flag existed); `request_uri` fetching is a second switch (`Jar.EnableRequestUri`) behind `OutboundUrlGuard`, and an address is fetched only when it equals one of the client's registered `request_uris` (exact match, fragment included; `Jar.RequireRequestUriRegistration`, default `true`, published as `require_request_uri_registration`), while PAR-issued `urn:ietf:params:oauth:request_uri:` values stay with OpenIddict. Unsigned `alg:none` objects are refused with the flag on or off. Discovery advertises `request_parameter_supported` / `request_uri_parameter_supported` / `request_object_signing_alg_values_supported` only while the flag is on — the server never announces a mode it will not serve. Signing-algorithm mismatch against the client's registered hint is `LogOnly` or `Enforce`. Pinned by `ValidateRequestObjectHandlerTests`. |
 | **9126** | Pushed Authorization Requests (PAR) | `POST /connect/par`, configurable `Require PAR`, `request_uri` lifetime (§2.2). |
 | **9449** | DPoP — Demonstrating Proof-of-Possession | Issuance binding (`cnf.jkt`) + `DPoP-Nonce` (§8) with HMAC-signed stateless nonces + resource-server validator (`redb.Identity.Resource.Dpop`). Per-`jkt` replay store (`DpopConsumedJtiProps`). A resource server of your own that validates these tokens with OpenIddict.Validation 7 must skip its proof-of-possession check for `cnf.jkt` and verify the DPoP proof itself ([UPGRADING.md](UPGRADING.md#dpop-bound-access-tokens-at-third-party-resource-servers)). |
+
+**Client keys at `jwks_uri`.** A client publishes its public keys either inline (`jwks`) or at an address
+(`jwks_uri`), never both; dynamic registration accepts either for every auth method, and an inline set, when stored,
+is the only source. Keys at `jwks_uri` verify the client's `private_key_jwt` assertions at the token and introspection
+endpoints and its JAR request objects. The set is fetched through `OutboundUrlGuard` before every
+fetch and cached for `Identity:ClientKeys:CacheLifetime` (12 hours by default). At most one fetch per address starts
+per `Identity:ClientKeys:MinimumRefreshInterval` (5 minutes by default), whether the cache expired, an assertion named
+an unknown `kid` (a client rotated its keys) or the last fetch failed; concurrent requests share it, and it ends after
+`ClientKeys:FetchTimeout`. Redirects are not followed. A failed fetch, or a set without usable signing keys, keeps
+the last good set; with none, the client is refused with `invalid_client`. At most `ClientKeys:MaxCachedKeySets`
+addresses (256 by default) are cached at once; expired entries go first, then the least recently used.
 
 ### OpenID Connect
 
@@ -679,7 +757,7 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 | **OIDC Core 1.0** | Authorization Code + PKCE, ID Token (RS256), Userinfo, claim mappers, `prompt=login\|consent\|none`, `max_age`, `acr_values`. |
 | **OIDC Discovery 1.0** | `/.well-known/openid-configuration` — verified by `DiscoveryD1ConformanceTests` against §3 + RFC 8414 §2. |
 | **OIDC RP-Initiated Logout 1.0** | `/connect/logout` with `post_logout_redirect_uri` allow-list. |
-| **OIDC Backchannel Logout 1.0 / RFC 8417** | SET event sink (`BackchannelLogoutEndpoint`), push to RPs **plus** pull-based revoked-SID list (`/revoked-sids/add` + `/revoked-sids/since?cursor=`) for multi-replica RPs — survives lost RP nodes and partitions. The push address can be held to the outbound URL rules at registration and before every POST: set `Identity:BackchannelLogout:RequireHttps=true` and `:AllowPrivateNetworkTargets=false` (on 4.7.x both are open by default; a later release turns the check on by default). |
+| **OIDC Backchannel Logout 1.0 / RFC 8417** | SET event sink (`BackchannelLogoutEndpoint`), push to RPs **plus** pull-based revoked-SID list (`/revoked-sids/add` + `/revoked-sids/since?cursor=`) for multi-replica RPs — survives lost RP nodes and partitions. The push goes only to an address the outbound URL guard accepts (`https`, public), checked at registration and before every POST; `Identity:BackchannelLogout:RequireHttps` and `:AllowPrivateNetworkTargets` relax it for RPs on an internal network. |
 | **OIDC Form Post Response Mode** | `response_mode=form_post`. |
 
 ### OpenID conformance — tested against the official OIDF suite
@@ -761,8 +839,9 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 | Recovery codes | One-shot, pepper-encrypted, marked consumed in the same transaction as session creation. |
 | Brute-force defense | Per-IP rate limits, per-`(IP+user)` failure ceiling with security-channel logger. |
 | Trusted proxies | `X-Forwarded-For` sanitized BEFORE rate-limit / lockout sees it. |
-| **SSRF guard on outbound fetches** | `OutboundUrlGuard` refuses loopback, **RFC 1918** private ranges, link-local (including the `169.254.169.254` cloud metadata address) and **RFC 6598** CGNAT space. It gates the URLs a client can make the server fetch: `jwks_uri` (`ClientKeyResolver`) and JAR `request_uri` (`ValidateRequestObjectHandler`), and `backchannel_logout_uri` (`BackchannelLogoutDispatcher`) once the operator turns that check on (`Identity:BackchannelLogout`). The connection itself goes only to an address the server's own lookup approved at connect time, and redirects are not followed. With an outbound proxy configured, the check by name before the request is the server's only check and the proxy's policy decides where the request ends. Private targets are reachable only by explicit opt-in (`ClientKeysOptions`), for single-network test hosts. Pinned by `OutboundUrlGuardTests`. |
-| Idempotency | Cache placed AFTER authorization — revoked tokens can't unlock cached responses. Expired records are deleted hourly (`identity-idempotency-cleanup`). |
+| **SSRF guard on outbound fetches** | `OutboundUrlGuard` refuses loopback, **RFC 1918** private ranges, link-local (including the `169.254.169.254` cloud metadata address) and **RFC 6598** CGNAT space. It gates every address a client can make the server contact: `jwks_uri` (`ClientKeyResolver`), JAR `request_uri` (`ValidateRequestObjectHandler`) and `backchannel_logout_uri` (`BackchannelLogoutDispatcher`). The connection itself goes only to an address the server's own lookup approved at connect time, and redirects are not followed. With an outbound proxy configured, the check by name before the request is the server's only check and the proxy's policy decides where the request ends. Private targets are reachable only by explicit opt-in (`ClientKeysOptions`), for single-network test hosts. Pinned by `OutboundUrlGuardTests`. |
+| Idempotency | Cache placed AFTER authorization — revoked tokens can't unlock cached responses. An answer that carries a one-time secret (a member marked `[OneTimeSecret]`) is recorded without its body; a repeat answers `{"replayed":true,"secretWithheld":true,...}`. Expired records are deleted by the timer route `identity-idempotency-cleanup` (`Identity:IdempotencyCleanupInterval`, hourly; `Identity:IdempotencyCleanupBatchSize`). |
+| Revoked access tokens | The management API, SCIM and the account endpoints check each access token against its stored entry, one read per request: a token revoked at `/connect/revocation`, or a token of a deleted client, is refused with `401` at once, not at its expiry. There is no setting for it. |
 | Self-vs-admin | `RequireSelfOrAdminProcessor` on every `/me/*` route. |
 | Constant-time comparisons | All secret comparisons. |
 | **Facade pages: framing, CSRF, consent binding** | Every response through the facade's serializer carries `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` — the same set the web console's `SecurityHeadersMiddleware` emits. Form POSTs (`/login`, `/consent`, `/mfa`, `/mfa/recovery`) refuse a foreign `Origin`/`Referer` with 403 before reading the body (`AntiForgeryProcessors`; origin-less callers — the console's BFF, demos, API clients — pass). The consent page renders only from a server-signed ticket (`/consent?ct=…`, minted by the authorize endpoint — app name and scopes never come from the URL, so a crafted link cannot dress an attacker's client in a familiar name), and the decision is bound to the session cookie: no session → 401, a ticket minted for another user → 403, the form carries no `user_id`. Pinned by `FullStackFacadeFormHardeningTests`. |
@@ -961,17 +1040,17 @@ Surface under Tsak's aggregated `/api/health/{startup,live,ready}`. Defined in [
 | Login endpoint | Per-IP rate limit + per-`(IP+username)` failure ceiling with security-channel logger |
 | Facade HTML forms | `X-Frame-Options: DENY` + `frame-ancestors 'none'` on every page (no clickjacking of the consent "Allow"); cross-site `Origin`/`Referer` on `/login`, `/consent`, `/mfa*` → 403; consent page renders only from a server-signed ticket and the decision is bound to the session cookie, never to a form field |
 | Reserved headers | Never trusted from the wire on any transport: `IdentityReservedInboundHeaders` (Contracts) names the internal-only headers (`session_*`, `reauth_marked_sid`, `client_id`, `client_secret`, `access_token`, `user_id`, `ip_address`, `user_agent`) and each facade — HTTP, gRPC (metadata and envelope headers), SOAP — strips them as its first step, so only the cookie / `Authorization` / Basic / body / path / transport can set them. A forged `session_user_id` cannot impersonate a user and a forged `ip_address`/`user_id`/`client_id` cannot sign the audit log. `operation` is stripped on HTTP only — the gRPC envelope route lets the caller name it by design |
-| Audit attribution | `client_id` comes from Basic **or** the form body, so form-authenticated and public PKCE clients are attributed too; `ip_address` falls back to the transport's proxy-sanitized `redbHttp.RemoteAddress` and `user_agent` to the real `User-Agent`; on SQLite the `timestamp` column is `REAL` (Julian day), matching how the provider encodes `DateTimeOffset` |
+| Audit attribution | `client_id` comes from Basic **or** the form body, so form-authenticated and public PKCE clients are attributed too; a management or account call records the acting client in `client_id` and the token's subject (client id, or the user's public subject) in `actor_subject`; `ip_address` falls back to the transport's proxy-sanitized `redbHttp.RemoteAddress` and `user_agent` to the real `User-Agent`; on SQLite the `timestamp` column is `REAL` (Julian day), matching how the provider encodes `DateTimeOffset` |
 | Consent page | Renders and grants only from a server-signed consent ticket (`?ct=…`); app name and scopes come from the ticket, not the URL (no trusted-UI phishing), and the ticket is bound to the session user (no cross-session replay). Pinned by `FullStackFacadeFormHardeningTests` |
 | MFA verify | DB row-lock + `IdempotentConsumer` keyed by `(jti, code)` — defeats retransmit / captured-request replay |
 | Recovery codes | One-shot — marked consumed in the same transaction as session creation |
 | Role scopes | A scope attached to a role is an entitlement, never an addition: it reaches a token only when the client requests it and holds the `scp:` permission, and a gated scope (`AdminScopeEntitlement`: `identity:*`, `scim`, `GatedScopes`) stays only for users whose roles carry it. An administrator signing in to some other application gives it no management scope. Pinned by `RoleScopeAugmentationTests` |
 | Self vs admin | `RequireSelfOrAdminProcessor` on every `/me/*` route — a token with `identity:account` can never mutate another user's MFA, password, sessions, or consents |
-| Idempotency | Cache placed AFTER authorization so a revoked token cannot unlock cached responses; expired records are deleted hourly |
+| Idempotency | Cache placed AFTER authorization so a revoked token cannot unlock cached responses; one-time secrets are never kept in it, and expired records are deleted hourly |
 | Trusted proxies | `TrustedProxyResolverProcessor` — `redbHttp.RemoteAddress` is sanitized BEFORE any rate-limit / lockout sees it |
 | Password history | Configurable depth, rejects reuse |
 | Federation | OIDC + GitHub, secrets server-side, never returned over the wire |
-| Audit | Flat `identity_audit_log` table + optional external multicast (Kafka / Elasticsearch / RabbitMQ / log) — typed payloads, then JSON for external transports |
+| Audit | Flat `identity_audit_log` table + optional external targets (Kafka / Elasticsearch / RabbitMQ / log), sent through the delivery outbox with retries |
 | DPoP | RFC 9449 — issuance binding + resource-server `redb.Identity.Resource.Dpop` for downstream APIs |
 | Secrets | Never in `context.json` — only via Tsak override env-vars (`Tsak__Contexts__identity.core__Override__Identity__*`) |
 
@@ -979,7 +1058,7 @@ Surface under Tsak's aggregated `/api/health/{startup,live,ready}`. Defined in [
 
 ## Audit event catalogue
 
-**109 typed audit events across 7 categories** — single source of truth in [IdentityAuditEventIds.cs](src/redb.Identity.Contracts/Routes/IdentityAuditEventIds.cs), with `IdentityAuditCategories.CategoryOf(eventType)` as the one mapping from event to bucket. Every event lands in the flat `identity_audit_log` table (see the storage section — audit is the one part of Identity that is deliberately relational, not props) and, if configured, is multicast to Kafka / Elasticsearch / RabbitMQ / log. Plaintext secrets are never persisted to audit — rotations log a `ClientSecretRotated` marker only.
+**109 typed audit events across 7 categories** — single source of truth in [IdentityAuditEventIds.cs](src/redb.Identity.Contracts/Routes/IdentityAuditEventIds.cs), with `IdentityAuditCategories.CategoryOf(eventType)` as the one mapping from event to bucket. Every event lands in the flat `identity_audit_log` table (see the storage section — audit is the one part of Identity that is deliberately relational, not props) and, if configured, goes through the delivery outbox to Kafka / Elasticsearch / RabbitMQ / log (see Audit targets below). Plaintext secrets are never persisted to audit — rotations log a `ClientSecretRotated` marker only.
 
 | Category | Count | Examples |
 |---|---:|---|
@@ -990,6 +1069,79 @@ Surface under Tsak's aggregated `/api/health/{startup,live,ready}`. Defined in [
 | `mfa` | 10 | `MfaEnrolled`, `MfaDisabled`, `MfaChallengeIssued`, `MfaVerifyFailed`, `MfaRecoveryCodeUsed` / `CodesDownloaded`, `MfaWebAuthnRegistered` / `Asserted` / `Revoked` / `SignCounterAnomaly` |
 | `scim` | 9 | `ScimUserCreated` / `Replaced` / `Patched` / `Deleted`, `ScimGroupCreated` / `Replaced` / `Patched` / `Deleted`, `ScimBulkProcessed` |
 | `system` | 13 | `SessionRevoked` / `AllSessionsRevoked` / `SessionsPruned`, `SidRevoked` / `RevokedSidsPruned`, `MfaOtpPruned`, `IdempotencyRecordsPruned`, `TokenCleanupRan` / `TokensPruned`, `TokensRevokedByUser`, plus the dry-run markers `AllSessionsRevocationPreviewed` / `TokensPrunePreviewed` / `IdempotencyRecordsPrunePreviewed` |
+
+### Webhook delivery
+
+Every event goes to the webhook subscriptions that match it through an outbox table, `identity_delivery_outbox`,
+which a delivery worker reads (the timer route `identity-webhook-delivery`, leader-only under a Tsak cluster; each
+row is also leased by the database clock, so several nodes never send one row at the same time).
+
+- **At least once.** An event reaches the outbox after the request that caused it has committed, in the same pass
+  that writes its audit row; the rare event lost when the process stops between the two has neither an audit row
+  nor a delivery. A delivery whose success was not recorded (the node stopped between the answer and the status
+  update) is sent again. Every attempt of one delivery carries the same `X-RedbIdentity-Delivery` id, and the body
+  is the event with its `eventId`: a receiver deduplicates by either. Nothing here is exactly-once.
+- **No order.** Retries and parallel sending mean two events for one subscriber may arrive in either order. Order
+  by the event's `timestamp`, not by arrival.
+- **Retries and timeout per subscription:** `timeoutMs` bounds each attempt, `maxAttempts` and `retryBackoffMs`
+  (doubling, at most 30 s between attempts) decide the retries; after the last one the row is `failed`. A
+  subscription deleted or disabled before its delivery is not sent to; its row ends `cancelled` and stays so:
+  enabling the subscription again later does not send it (only events after that).
+- **Signature:** `X-RedbIdentity-Signature: sha256=<HMAC of the body>`, computed when the request is sent, with the
+  subscription's secret at that moment. No secret is stored in the outbox.
+- **Polling:** the worker looks for due rows every `Identity:Delivery:PollInterval` (default 2 s) and reads at most
+  `BatchSize` (default 50) per pass; a claimed row stays reserved to its node for `Lease` (default 60 s, raised to
+  a subscription's timeout plus a margin when that is longer).
+- **Fairness:** `Identity:Delivery:MaxParallel` (default 8) requests at once per node, at most
+  `MaxParallelPerDestination` (default 2) of them to one subscriber, so one that hangs does not hold up the others.
+- **Cost:** an event no subscription wants writes nothing; the list of enabled subscriptions is cached for
+  `Identity:Delivery:SubscriptionCache` (default 30 s; a change through the management API applies at once on the
+  node that made it). Meter `RedbIdentity`: `identity.delivery.attempts` (tags `kind`, `result`) and
+  `identity.delivery.enqueue_failures` (tags `event_type`, `kind`).
+
+### Audit targets
+
+The external audit targets of `Identity:Audit:Targets` (Kafka, Elasticsearch, RabbitMQ, an SQL table, a log) get
+their events through the same outbox and worker, one row per event and enabled target, with `kind` `audit` and the
+target's `Name` as the destination. A target that is down or slow therefore holds up nothing and loses nothing: its
+rows wait and are retried while the events route goes on. The same rules as for webhooks apply: at least once (a
+consumer deduplicates by `eventId`, or by the `event_id` header in an SQL target with a unique key on it), no order,
+and the fairness limits per target.
+
+- Every enabled target needs a `Name`, unique among them (at most 200 characters); the start stops otherwise.
+- Per target: `TimeoutMs` (default 10000) bounds an attempt, `MaxAttempts` (default 10) and `RetryBackoffMs`
+  (default 1000, doubling, at most 60 s between attempts) decide the retries; after the last one the row is `failed`.
+- A target removed from the configuration or disabled before its delivery gets nothing: its rows end `cancelled`.
+  Renaming a target is the same as removing it for the rows written under the old name.
+- The message is unchanged: the event as JSON in the body (`application/json`), and the headers `event_id`,
+  `event_type`, `timestamp`, `user_id`, `client_id`, `actor_subject`, `ip_address`, `user_agent`, `details` and
+  `event-type` for parameter binding. `actor_subject` is the subject of the token that made a management change; an
+  SQL target with a table of its own keeps working as before and stores it by adding a column and binding the header.
+
+### Running the outbox
+
+- **Size.** One row per event and destination: an event that two subscriptions and one audit target want writes
+  three rows. A row is about 400 bytes of columns plus its payload: the event's JSON for a webhook, about twice
+  that for an audit target (the body and the `details` header are kept as sent). Daily volume is events per day
+  times destinations per event; 100 000 events a day with three destinations each make 300 000 rows a day.
+- **Retention.** The timer route `identity-delivery-cleanup` (hourly, `Identity:Delivery:CleanupInterval`,
+  leader-only) deletes delivered rows after `DeliveredRetention` (default 7 days) and failed or cancelled rows after
+  `FailedRetention` (default 30 days), `CleanupBatchSize` rows per statement (default 1000). A pending row is never
+  deleted, however old. With the defaults the table holds about a week of traffic.
+- **Inspection and redelivery.** `GET /api/v1/identity/webhooks/deliveries` lists the rows newest first, without
+  their payload; filters `status`, `kind` (`webhook`, `audit`), `destination` (a subscription id or a target name),
+  `offset`, `count` (at most 200). `POST /api/v1/identity/webhooks/deliveries/{id}/redeliver` sends a failed or
+  cancelled row again from its first attempt; `409` for a pending or delivered row, `404` for an unknown id. A
+  redelivery is audited as `WebhookDeliveryRedelivered` (category `admin`, details carry the row id `OutboxId`).
+  Scopes: `identity:webhooks:read` and `identity:webhooks:write`.
+- **Backlog.** Gauges `identity.delivery.pending` (rows not finished) and `identity.delivery.oldest_pending_age`
+  (seconds since the oldest of them was written), read from the table at most every 15 s on every node. The module
+  reports `Degraded` when the oldest pending row is older than `Identity:Delivery:DegradedAfter` (default 5 minutes):
+  the worker is not running, or a destination has been failing that long. Nothing is lost while it is degraded.
+- **Back pressure.** Events leave their routes on wire taps that share the thread pool profile `identity-audit`:
+  at most `Identity:Audit:TapConcurrency` (default 8) events per route in the events route at once, up to 1000 more
+  waiting; past that the request that raised the event runs it itself, so a slow audit write slows requests down
+  instead of piling up work.
 
 > Notable security events to wire into your SIEM first: `LoginFailed`, `MfaVerifyFailed`, `MfaWebAuthnSignCounterAnomaly`, `DpopReplayDetected`, `FederationStateValidationFailed`, `FederatedEmailConflict`, `ClientSecretRotated`, `AllSessionsRevoked`, `AllConsentsRevoked`.
 
@@ -1031,10 +1183,16 @@ pwsh -File .\run_all.ps1 -StopOnFail     # bail out on the first failing demo
 
 ## Typed SDK (`IIdentityClient`)
 
+`BaseUrl` is the address of the management API (`/api/v1/identity/*`); `Authority` is the issuer, and the token and
+every other protocol address (introspection, revocation, userinfo, discovery, JWKS) come from its discovery document.
+They may be the same address; with a separate management port they differ. `Authority` is required: without it the
+host does not start.
+
 ```csharp
 services.AddIdentityClient(options =>
 {
     options.BaseUrl = new Uri("https://id.example.org");     // the management API (/api/v1/identity/*)
+    options.Authority = new Uri("https://id.example.org");   // the issuer: token and the other protocol endpoints
     options.ClientId = "my-svc";
     options.ClientSecret = builder.Configuration["IdentitySvcSecret"]!;
     options.Scopes = ["identity:manage"];
@@ -1059,9 +1217,6 @@ public class UserSync(IIdentityClient identity)
     }
 }
 ```
-
-On 4.7 the client builds the token and the other protocol addresses from `BaseUrl`, so `BaseUrl` must be the
-address that also serves `/connect/*` and `/.well-known/*`: do not point it at a separate management port.
 
 Partial classes group endpoints by area: `Users`, `Groups`, `Applications`, `Scopes`, `ClaimMappers`, `Federation`, `Sessions`, `Tokens`, `Mfa`, `Audit`, `Account`, `Token`, `Scim`, `Info`, `RevokedSids`.
 
@@ -1125,7 +1280,7 @@ Key invariants pinned by tests (non-exhaustive):
 
 ## Roadmap (excerpt)
 
-Shipped today: HTTP facade, **gRPC facade**, **SOAP / WS-Trust facade**, LDAP / Active Directory federation, full management API, SCIM 2.0, MFA (TOTP / SMS / Email OTP / WebAuthn), federation (OIDC + GitHub), backchannel logout (push + pull), DPoP, PAR, DCR, JAR (opt-in), impersonation, outgoing webhooks, audit (`identity_audit_log` + multicast), NuGet packages, signed Docker images and release archives.
+Shipped today: HTTP facade, **gRPC facade**, **SOAP / WS-Trust facade**, LDAP / Active Directory federation, full management API, SCIM 2.0, MFA (TOTP / SMS / Email OTP / WebAuthn), federation (OIDC + GitHub), backchannel logout (push + pull), DPoP, PAR, DCR, JAR (opt-in), impersonation, outgoing webhooks, audit (`identity_audit_log` + external targets through the outbox), NuGet packages, signed Docker images and release archives.
 
 Planned facades & integrations (same `.tpkg` pattern, no Core changes):
 

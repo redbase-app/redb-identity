@@ -6,6 +6,8 @@ using NSubstitute;
 using OtpNet;
 using redb.Core;
 using redb.Core.Models.Entities;
+using redb.Identity.Contracts.Common;
+using redb.Identity.Contracts.Mfa;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Routes.Processors;
 using redb.Identity.Core.Services;
@@ -80,8 +82,7 @@ public sealed class MfaSetupProcessorTests
 
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_request");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_request");
     }
 
     [Fact]
@@ -103,10 +104,10 @@ public sealed class MfaSetupProcessorTests
 
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["enabled"].Should().Be(true);
-        ((string[])result["methods"]!).Should().Contain("totp");
-        result["recovery_codes_remaining"].Should().Be(2);
+        var result = exchange.Out!.Body.Should().BeOfType<MfaStatusResponse>().Subject;
+        result.Enabled.Should().BeTrue();
+        result.Methods.Should().Contain("totp");
+        result.RecoveryCodesRemaining.Should().Be(2);
     }
 
     // ── Setup ──
@@ -124,10 +125,10 @@ public sealed class MfaSetupProcessorTests
 
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["method"].Should().Be("totp");
-        result["secret_base32"].Should().NotBeNull();
-        result["qr_uri"]!.ToString().Should().Contain("bob");
+        var result = exchange.Out!.Body.Should().BeOfType<MfaSetupResponse>().Subject;
+        result.Method.Should().Be("totp");
+        result.SecretBase32.Should().NotBeNull();
+        result.QrUri.Should().Contain("bob");
     }
 
     [Fact]
@@ -136,8 +137,7 @@ public sealed class MfaSetupProcessorTests
         var exchange = CreateExchange("setup", new Dictionary<string, object?> { ["username"] = "bob" });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_request");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_request");
     }
 
     // ── Confirm ──
@@ -154,9 +154,9 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(setupExchange);
 
-        var setupResult = (IDictionary<string, object?>)setupExchange.Out!.Body!;
-        var secret = setupResult["secret_base32"]!.ToString()!;
-        var setupToken = setupResult["setup_token"]!.ToString()!;
+        var setupResult = setupExchange.Out!.Body.Should().BeOfType<MfaSetupResponse>().Subject;
+        var secret = setupResult.SecretBase32!;
+        var setupToken = setupResult.SetupToken!;
         setupToken.Should().NotBeNullOrEmpty();
 
         // Confirm path will create the props row on demand.
@@ -171,9 +171,9 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(confirmExchange);
 
-        var result = confirmExchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["confirmed"].Should().Be(true);
-        ((string[])result["recovery_codes"]!).Should().HaveCount(10);
+        var result = confirmExchange.Out!.Body.Should().BeOfType<MfaConfirmedResponse>().Subject;
+        result.Confirmed.Should().BeTrue();
+        result.RecoveryCodes.Should().HaveCount(10);
     }
 
     [Fact]
@@ -186,7 +186,7 @@ public sealed class MfaSetupProcessorTests
             ["username"] = "alice"
         });
         await _sut.Process(setupExchange);
-        var setupToken = ((IDictionary<string, object?>)setupExchange.Out!.Body!)["setup_token"]!.ToString()!;
+        var setupToken = setupExchange.Out!.Body.Should().BeOfType<MfaSetupResponse>().Subject.SetupToken!;
 
         MockRedbQuery.Setup(_redb, new List<RedbObject<MfaProps>>());
         var exchange = CreateExchange("confirm", new Dictionary<string, object?>
@@ -197,8 +197,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_code");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_code");
     }
 
     [Fact]
@@ -212,8 +211,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_request");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_request");
     }
 
     [Fact]
@@ -225,8 +223,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_request");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_request");
     }
 
     // ── Disable ──
@@ -249,8 +246,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["disabled"].Should().Be(true);
+        exchange.Out!.Body.Should().BeOfType<MfaDisabledResponse>().Subject.Disabled.Should().BeTrue();
     }
 
     // ── Regenerate Recovery ──
@@ -273,8 +269,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        ((string[])result["recovery_codes"]!).Should().HaveCount(10);
+        exchange.Out!.Body.Should().BeOfType<MfaRecoveryCodesResponse>().Subject.RecoveryCodes.Should().HaveCount(10);
     }
 
     [Fact]
@@ -290,8 +285,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("mfa_not_enabled");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("mfa_not_enabled");
     }
 
     // ── Invalid operation ──
@@ -302,8 +296,7 @@ public sealed class MfaSetupProcessorTests
         var exchange = CreateExchange("nonexistent");
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result["error"].Should().Be("invalid_operation");
+        exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_operation");
     }
 
     [Fact]
@@ -330,9 +323,8 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        // Should not be "invalid_request" — meaning userId was parsed
-        result.Should().NotContainKey("error");
+        // Not an error: the userId was parsed.
+        exchange.Out!.Body.Should().BeOfType<MfaStatusResponse>();
     }
 
     [Fact]
@@ -346,8 +338,7 @@ public sealed class MfaSetupProcessorTests
         });
         await _sut.Process(exchange);
 
-        var result = exchange.Out!.Body.Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
-        result.Should().NotContainKey("error");
+        exchange.Out!.Body.Should().BeOfType<MfaStatusResponse>();
     }
 
     private static string GenerateValidCode(string base32Secret)

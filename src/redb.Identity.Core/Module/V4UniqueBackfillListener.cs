@@ -32,7 +32,7 @@ namespace redb.Identity.Core.Module;
 /// account-takeover and must reach the operator.
 /// </para>
 ///
-/// Registered in <see cref="InitRoute"/> after <see cref="IdentityUniqueIndexesInitListener"/>
+/// Registered in <c>redb.Identity.Core.Module.InitRoute</c> after <see cref="IdentityUniqueIndexesInitListener"/>
 /// (schemes exist) and BEFORE the seed listeners — the seeds look up by unique key now, and
 /// must see legacy seeded rows as repaired, not recreate them.
 /// </summary>

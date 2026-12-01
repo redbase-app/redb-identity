@@ -125,6 +125,8 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
         _ctx = new RouteContext(_sp, "audit-es-test");
         _ctx.AddComponent(new ElasticsearchComponent());
 
+        // The audit targets are sent through the delivery outbox; its table comes from this listener.
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
         _ctx.AddRoutes(new IdentityCoreRouteBuilder(
             _sp,
             Options.Create(identityOptions),
@@ -175,6 +177,20 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
         return JsonDocument.Parse(json).RootElement;
     }
 
+    /// <summary>Refreshes the index and searches until <paramref name="atLeast"/> hits are there or 20 s passed.</summary>
+    private async Task<JsonElement?> WaitForEsHitsAsync(string eventType, int atLeast)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (true)
+        {
+            using (await _http.PostAsync($"{EsNodes}/{EsIndex}/_refresh", null)) { }
+            var result = await SearchEsIndex(eventType);
+            var hits = result?.TryGetProperty("hits", out var h) == true ? h.GetProperty("hits").GetArrayLength() : 0;
+            if (hits >= atLeast || DateTime.UtcNow > deadline) return result;
+            await Task.Delay(200);
+        }
+    }
+
     [Fact]
     public async Task DirectEventSend_IndexesDocument()
     {
@@ -192,7 +208,7 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull("Events route should not throw: {0}", exchange.Exception?.ToString());
 
-        var result = await SearchEsIndex("TestEsDirect");
+        var result = await WaitForEsHitsAsync("TestEsDirect", 1); // the delivery worker sends the event (it polls every 2 s)
         result.Should().NotBeNull();
 
         var hits = result!.Value.GetProperty("hits").GetProperty("hits");
@@ -222,7 +238,7 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
             exchange.Exception.Should().BeNull();
         }
 
-        var result = await SearchEsIndex("TestEsMulti");
+        var result = await WaitForEsHitsAsync("TestEsMulti", 3);
         result.Should().NotBeNull();
 
         var hits = result!.Value.GetProperty("hits").GetProperty("hits");
@@ -249,7 +265,7 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
 
         exchange.Exception.Should().BeNull();
 
-        var result = await SearchEsIndex("TestEsFields");
+        var result = await WaitForEsHitsAsync("TestEsFields", 1);
         result.Should().NotBeNull();
 
         var hits = result!.Value.GetProperty("hits").GetProperty("hits");

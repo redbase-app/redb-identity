@@ -45,8 +45,23 @@ internal sealed class ScimGroupProcessor : IProcessor
         {
             case "list":    await List(svc, redb, exchange, ct); break;
             case "read":    await Read(svc, redb, exchange, ct); break;
-            case "create":  await Create(svc, redb, exchange, ct); break;
-            case "replace": await Replace(svc, redb, exchange, ct); break;
+            // Group names are unique (by GroupNames.Key). The name is the first write of a create and
+            // of a replace, so a taken name is answered here with nothing written yet. A patch checks
+            // its new name before any write instead (see Patch).
+            case "create":
+            case "replace":
+                try
+                {
+                    if (operation == "create") await Create(svc, redb, exchange, ct);
+                    else await Replace(svc, redb, exchange, ct);
+                }
+                catch (global::redb.Core.Exceptions.RedbUniqueViolationException ex)
+                    when (ex.Kind == global::redb.Core.Exceptions.RedbUniqueViolationKind.ObjectKey)
+                {
+                    IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, ex);
+                    SetScimError(exchange, 409, "uniqueness", "displayName is already the name of another group");
+                }
+                break;
             case "patch":   await Patch(svc, redb, exchange, ct); break;
             case "delete":  await Delete(svc, exchange, ct); break;
             default:
@@ -88,8 +103,10 @@ internal sealed class ScimGroupProcessor : IProcessor
             switch (filter.Operator)
             {
                 case "eq":
+                    var eqKey = global::redb.Identity.Core.Services.GroupNames.Key(filter.Value);
                     q = redb.Query<GroupProps>()
-                        .WhereRedb(o => o.ParentId == null && o.Name == filter.Value);
+                        // displayName is not case-exact (RFC 7643 4.2): compare by the name key.
+                        .WhereRedb(o => o.ParentId == null && o.ValueUnique == eqKey);
                     break;
                 case "ne":
                     q = redb.Query<GroupProps>()
@@ -310,6 +327,20 @@ internal sealed class ScimGroupProcessor : IProcessor
 
         // ETag precondition check
         if (!CheckIfMatch(exchange, group.hash)) return;
+
+        // A new displayName that another group already holds is refused before any operation of the
+        // patch is applied, so a refused patch leaves the group as it was.
+        foreach (var op in patch.Operations)
+        {
+            if (op.Path?.ToLowerInvariant() != "displayname" || op.Op?.ToLowerInvariant() is not ("add" or "replace"))
+                continue;
+            if (GetStringValue(op.Value) is { } wanted
+                && await svc.FindGroupByNameAsync(wanted, ct) is { } holder && holder.Id != id)
+            {
+                SetScimError(exchange, 409, "uniqueness", "displayName is already the name of another group");
+                return;
+            }
+        }
 
         foreach (var op in patch.Operations)
         {

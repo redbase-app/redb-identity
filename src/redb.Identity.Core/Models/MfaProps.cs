@@ -43,6 +43,14 @@ public class MfaProps
     public List<string>? RecoveryCodes { get; set; }
 
     /// <summary>
+    /// Id of the pepper <see cref="RecoveryCodes"/> were hashed with
+    /// (<see cref="Services.RecoveryCodePepperProvider.ComputeId"/>); one id per set, since a set is always issued
+    /// whole. Null on sets issued before 4.8.0: those are checked with the current pepper, then the previous ones.
+    /// The hash format itself is unchanged, so an earlier version still verifies the codes with the same pepper.
+    /// </summary>
+    public string? RecoveryCodesPepperId { get; set; }
+
+    /// <summary>
     /// Archive of recovery-code batches that were retired (e.g. when MFA was disabled or
     /// regenerated). Holding the previous hashes lets an admin audit
     /// «which codes were active before the wipe» without making them usable for login —

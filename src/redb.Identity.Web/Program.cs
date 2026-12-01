@@ -70,6 +70,10 @@ builder.Services.AddScoped<UndoToastService>();
 builder.Services.AddIdentityClient(opts =>
 {
     opts.BaseUrl = new Uri(idOpts.ApiBaseUrl);
+    // Discovery and JWKS (the admin Settings page) come from the issuer, not from ApiBaseUrl, which may be a separate
+    // management port. Left null when Identity:Authority is not an absolute URL; the options validation then refuses
+    // the start with a message naming the key.
+    opts.Authority = Uri.TryCreate(idOpts.Authority, UriKind.Absolute, out var issuer) ? issuer : null;
 });
 builder.Services.AddSingleton<IAccessTokenProvider, HttpContextAccessTokenProvider>();
 
@@ -114,6 +118,10 @@ builder.Services.AddSingleton<IRevokedSidsCache, RevokedSidsCache>();
 builder.Services.AddBackchannelIdentityClient(o =>
 {
     o.BaseUrl = new Uri(idOpts.ApiBaseUrl);
+    // The token comes from the token_endpoint of the issuer's discovery document: with a separate management port
+    // ApiBaseUrl has no token endpoint. Left null when Identity:Authority is not an absolute URL, which the options
+    // validation then refuses at start-up with a message naming the key.
+    o.Authority = Uri.TryCreate(idOpts.Authority, UriKind.Absolute, out var authority) ? authority : null;
     o.ClientId = idOpts.BackchannelClient.ClientId;
     o.ClientSecret = idOpts.BackchannelClient.ClientSecret;
     o.Scopes = idOpts.BackchannelClient.Scopes;

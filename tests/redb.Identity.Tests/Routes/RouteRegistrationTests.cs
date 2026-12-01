@@ -93,7 +93,7 @@ public class RouteRegistrationTests
         // + 1 F5 transport-neutral authorization check (identity-authz-check), unconditional:
         //   a facade calling an address that is not registered would fail open.
         //   Total: 49 + 1 = 50.
-        _builder.Definitions.Should().HaveCount(51); // +1: identity-idempotency-cleanup
+        _builder.Definitions.Should().HaveCount(53); // +2: the outbox timers (identity-webhook-delivery, identity-delivery-cleanup); +1: identity-idempotency-cleanup
     }
 
     [Fact]
@@ -222,7 +222,7 @@ public class RouteRegistrationTests
         var builder = new IdentityCoreRouteBuilder(sp, sp.GetRequiredService<IOptions<RedbIdentityOptions>>());
         ((IRouteBuilder)builder).Configure(null!);
 
-        builder.Definitions.Should().HaveCount(54); // +1: identity-idempotency-cleanup
+        builder.Definitions.Should().HaveCount(56); // +2: the outbox timers (identity-webhook-delivery, identity-delivery-cleanup); +1: identity-idempotency-cleanup
         var ids = builder.Definitions.Select(d => d.GetRouteId()).ToList();
         ids.Should().Contain("identity-me-webauthn");
         ids.Should().Contain("identity-mfa-webauthn");
@@ -269,9 +269,49 @@ public class RouteRegistrationTests
         ((IRouteBuilder)builder).Configure(null!);
 
         // Default 49 + 1 PAR route = 50.
-        builder.Definitions.Should().HaveCount(52); // +1: identity-idempotency-cleanup
+        builder.Definitions.Should().HaveCount(54); // +2: the outbox timers (identity-webhook-delivery, identity-delivery-cleanup); +1: identity-idempotency-cleanup
         var ids = builder.Definitions.Select(d => d.GetRouteId()).ToList();
         ids.Should().Contain("identity-par");
+    }
+
+    [Fact]
+    public void Pepper_usage_report_is_registered_only_while_previous_peppers_are_configured()
+    {
+        _builder.Definitions.Select(d => d.GetRouteId()).Should().NotContain("identity-pepper-usage-report");
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IRedbService>());
+        services.AddSingleton(Options.Create(new RedbIdentityOptions
+        {
+            RecoveryCodePreviousPeppers = [Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))],
+        }));
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        services.AddSingleton<MfaStateProtector>();
+        services.AddSingleton<MfaSetupTokenProtector>();
+        services.AddSingleton<MfaSecretProtector>();
+        services.AddSingleton<LogoutConfirmationProtector>();
+        services.AddOpenIddict()
+            .AddServer(o =>
+            {
+                o.EnableDegradedMode();
+                o.SetIssuer(new Uri("https://identity.test.local/"));
+                o.SetTokenEndpointUris("/connect/token");
+                o.AllowClientCredentialsFlow();
+                o.AddEphemeralEncryptionKey();
+                o.AddEphemeralSigningKey();
+                o.DisableAccessTokenEncryption();
+                o.UseRedbRoute();
+                o.AddEventHandler<ValidateTokenRequestContext>(b =>
+                    b.UseInlineHandler(_ => default).SetOrder(int.MaxValue - 100_000).Build());
+            });
+
+        var sp = services.BuildServiceProvider();
+        var builder = new IdentityCoreRouteBuilder(sp, sp.GetRequiredService<IOptions<RedbIdentityOptions>>());
+        ((IRouteBuilder)builder).Configure(null!);
+
+        builder.Definitions.Should().HaveCount(_builder.Definitions.Count + 1);
+        builder.Definitions.Select(d => d.GetRouteId()).Should().Contain("identity-pepper-usage-report");
     }
 
     [Fact]
@@ -316,7 +356,7 @@ public class RouteRegistrationTests
         ((IRouteBuilder)builder).Configure(null!);
 
         // Default 50 + 2 SCIM (Users + Groups) + 1 SCIM Bulk = 53.
-        builder.Definitions.Should().HaveCount(54); // +1: identity-idempotency-cleanup
+        builder.Definitions.Should().HaveCount(56); // +2: the outbox timers (identity-webhook-delivery, identity-delivery-cleanup); +1: identity-idempotency-cleanup
         var ids = builder.Definitions.Select(d => d.GetRouteId()).ToList();
         ids.Should().Contain(IdentityEndpoints.RouteIds.ScimUsers);
         ids.Should().Contain(IdentityEndpoints.RouteIds.ScimGroups);
@@ -361,7 +401,7 @@ public class RouteRegistrationTests
         ((IRouteBuilder)builder).Configure(null!);
 
         // Default 49 + 2 SCIM (Users + Groups), bulk omitted = 51.
-        builder.Definitions.Should().HaveCount(53); // +1: identity-idempotency-cleanup
+        builder.Definitions.Should().HaveCount(55); // +2: the outbox timers (identity-webhook-delivery, identity-delivery-cleanup); +1: identity-idempotency-cleanup
         var ids = builder.Definitions.Select(d => d.GetRouteId()).ToList();
         ids.Should().NotContain(IdentityEndpoints.RouteIds.ScimBulk);
     }

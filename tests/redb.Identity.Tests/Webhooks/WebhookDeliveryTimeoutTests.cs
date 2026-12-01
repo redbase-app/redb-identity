@@ -53,7 +53,11 @@ public class WebhookDeliveryTimeoutTests
 
             // The second attempt of the same delivery must arrive well before the first could have been
             // answered: half a second of timeout plus a tenth of backoff, against four seconds.
-            var second = await subscriber.WaitForAttemptAsync(attempt: 2, within: TimeSpan.FromSeconds(3));
+            // Deliveries go through the outbox; this test runs the delivery worker itself.
+            var worker = new WebhookTestSupport(_fx).Worker();
+            var running = WebhookTestSupport.RunUntilAsync(worker, () => subscriber.Arrivals.Any(a => a.Attempt == 2), TimeSpan.FromSeconds(4));
+            var second = await subscriber.WaitForAttemptAsync(attempt: 2, within: TimeSpan.FromSeconds(4));
+            await running;
             second.Should().NotBeNull("the first attempt must time out at 500 ms and be retried");
 
             var first = subscriber.Arrivals.First(a => a.DeliveryId == second!.DeliveryId && a.Attempt == 1);

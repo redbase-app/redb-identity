@@ -116,13 +116,13 @@ internal sealed class MeConsentsProcessor : IProcessor
         var auth = await consents.GrantAsync(userId, applicationId.Value, scopes, ct);
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new
+        exchange.Out.Body = new MyConsentGrantedResponse
         {
-            id = auth.id,
-            userId,
-            clientId,
-            applicationId = applicationId.Value,
-            scopes = auth.Props.Scopes ?? Array.Empty<string>()
+            Id = auth.id,
+            UserId = userId,
+            ClientId = clientId,
+            ApplicationId = applicationId.Value,
+            Scopes = auth.Props.Scopes ?? Array.Empty<string>()
         };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ConsentGranted;
@@ -191,7 +191,7 @@ internal sealed class MeConsentsProcessor : IProcessor
         var revoked = await consents.RevokeAsync(userId, applicationId.Value, ct);
 
         exchange.Out ??= new Message();
-        exchange.Out.Body = new { revoked };
+        exchange.Out.Body = new MyConsentRevokedResponse { Revoked = revoked };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ConsentRevoked;
         exchange.Properties["identity-event-data"] = new

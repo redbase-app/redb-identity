@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text.Json;
 using redb.Identity.Client;
+using redb.Identity.Contracts.Common;
+using redb.Identity.Contracts.Users;
 using redb.Identity.Web.Auth;
 
 namespace redb.Identity.Web.Endpoints;
@@ -39,7 +41,7 @@ public static class ImpersonationEndpoints
     {
         if (userId <= 0)
         {
-            return Results.BadRequest(new { error = "invalid_user_id" });
+            return Results.BadRequest(new InvalidUserIdResponse());
         }
 
         JsonElement apiResponse;
@@ -55,10 +57,10 @@ public static class ImpersonationEndpoints
         // Identity API returns either { targetUserId, targetLogin } or { error, error_description }.
         if (apiResponse.ValueKind == JsonValueKind.Object && apiResponse.TryGetProperty("error", out var errProp))
         {
-            return Results.BadRequest(new
+            return Results.BadRequest(new ErrorResponse
             {
-                error = errProp.GetString(),
-                error_description = apiResponse.TryGetProperty("error_description", out var d) ? d.GetString() : null
+                Error = errProp.GetString()!,
+                ErrorDescription = apiResponse.TryGetProperty("error_description", out var d) ? d.GetString() : null
             });
         }
 
@@ -72,7 +74,7 @@ public static class ImpersonationEndpoints
         var overlay = new ImpersonationOverlay(targetId, targetLogin, adminSubject, DateTimeOffset.UtcNow);
         protector.WriteCookie(ctx, overlay);
 
-        return Results.Ok(new { targetUserId = targetId, targetLogin });
+        return Results.Ok(new ImpersonationStartedResponse { TargetUserId = targetId, TargetLogin = targetLogin });
     }
 
     private static async Task<IResult> StopAsync(
@@ -85,7 +87,7 @@ public static class ImpersonationEndpoints
         if (overlay is null)
         {
             // Idempotent: nothing to stop.
-            return Results.Ok(new { stopped = true });
+            return Results.Ok(new ImpersonationStoppedResponse());
         }
 
         try
@@ -98,6 +100,13 @@ public static class ImpersonationEndpoints
         }
 
         protector.ClearCookie(ctx);
-        return Results.Ok(new { stopped = true });
+        return Results.Ok(new ImpersonationStoppedResponse());
     }
+}
+
+/// <summary>The refusal of a start request whose user id is not a positive number: <c>{"error":"invalid_user_id"}</c>.</summary>
+internal sealed class InvalidUserIdResponse
+{
+    [System.Text.Json.Serialization.JsonPropertyName("error")]
+    public string Error { get; } = "invalid_user_id";
 }

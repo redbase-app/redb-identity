@@ -13,6 +13,7 @@ using redb.Route.Core;
 using redb.Route.RedbCore.Extensions;
 using CoreUpdateUserRequest = redb.Core.Models.Users.UpdateUserRequest;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Routes.Processors;
 
@@ -88,7 +89,7 @@ internal sealed class MeProfileProcessor : IProcessor
             // already-deleted (idempotent self-service). Don't surface as 404 because
             // the caller's view of "deleted" already matches.
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { success = true, alreadyAbsent = true };
+            exchange.Out.Body = new SuccessResponse { AlreadyAbsent = true };
             return;
         }
 
@@ -103,7 +104,7 @@ internal sealed class MeProfileProcessor : IProcessor
         }
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true, sessionsRevoked };
+        exchange.Out.Body = new SuccessResponse { SessionsRevoked = sessionsRevoked };
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.UserDeleted;
         exchange.Properties["identity-event-data"] = new { Id = callerId, SessionsRevoked = sessionsRevoked, SelfService = true };

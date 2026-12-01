@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using redb.Identity.Contracts.Common;
 using redb.Identity.Core.Routes.Processors;
 using redb.Route.Core;
 using Xunit;
@@ -35,8 +36,7 @@ public sealed class MeSessionsProcessorTests
         ex.HasOut.Should().BeTrue();
         ex.Out!.Headers["redbHttp.ResponseCode"].Should().Be(401);
         ex.IsStopped.Should().BeTrue();
-        var body = (Dictionary<string, object?>)ex.Out.Body!;
-        body["error"].Should().Be("invalid_token");
+        ex.Out.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_token");
     }
 
     [Fact]
@@ -62,8 +62,7 @@ public sealed class MeSessionsProcessorTests
 
         ex.HasOut.Should().BeTrue();
         ex.Out!.Headers["redbHttp.ResponseCode"].Should().Be(400);
-        var body = (Dictionary<string, object?>)ex.Out.Body!;
-        body["error"].Should().Be("sid_unavailable");
+        ex.Out.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("sid_unavailable");
     }
 
     [Fact]
@@ -89,8 +88,7 @@ public sealed class MeSessionsProcessorTests
 
         ex.HasOut.Should().BeTrue();
         ex.Out!.Headers["redbHttp.ResponseCode"].Should().Be(401);
-        var body = (Dictionary<string, object?>)ex.Out.Body!;
-        body["error"].Should().Be("invalid_token");
+        ex.Out.Body.Should().BeOfType<ErrorResponse>().Subject.Error.Should().Be("invalid_token");
     }
 
     [Fact]

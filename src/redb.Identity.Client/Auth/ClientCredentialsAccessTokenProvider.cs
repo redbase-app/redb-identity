@@ -12,15 +12,20 @@ public sealed class ClientCredentialsAccessTokenProvider : IAccessTokenProvider,
 {
     private readonly HttpClient _http;
     private readonly IdentityClientOptions _opts;
+    private readonly AuthorityDiscovery _discovery;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private string? _cachedToken;
     private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
 
+    /// <summary>
+    /// The token comes from the <c>token_endpoint</c> of the discovery document at
+    /// <see cref="IdentityClientOptions.Authority"/>, not from <see cref="IdentityClientOptions.BaseUrl"/>.
+    /// </summary>
     public ClientCredentialsAccessTokenProvider(HttpClient http, IOptions<IdentityClientOptions> opts)
     {
         _http = http;
         _opts = opts.Value;
-        _http.BaseAddress = _opts.BaseUrl;
+        _discovery = new AuthorityDiscovery(http, _opts.Authority, ServiceCollectionExtensions.AuthorityOption);
     }
 
     public async Task<string?> GetAccessTokenAsync(CancellationToken ct = default)
@@ -47,7 +52,8 @@ public sealed class ClientCredentialsAccessTokenProvider : IAccessTokenProvider,
                 new KeyValuePair<string, string>("scope", string.Join(' ', _opts.Scopes)),
             });
 
-            using var resp = await _http.PostAsync("/connect/token", form, ct).ConfigureAwait(false);
+            var tokenEndpoint = await _discovery.GetEndpointAsync("token_endpoint", ct).ConfigureAwait(false);
+            using var resp = await _http.PostAsync(tokenEndpoint, form, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);

@@ -22,11 +22,10 @@ public static class RequestValidator
     {
         if (request is null)
         {
-            return new
+            return new ValidationErrorResponse
             {
-                error = "validation_error",
-                error_description = "Request body is required.",
-                validation_errors = System.Array.Empty<string>()
+                ErrorDescription = "Request body is required.",
+                ValidationErrors = System.Array.Empty<string>()
             };
         }
 
@@ -39,11 +38,10 @@ public static class RequestValidator
             .Select(r => r.ErrorMessage ?? "Invalid value.")
             .ToArray();
 
-        return new
+        return new ValidationErrorResponse
         {
-            error = "validation_error",
-            error_description = errors.Length > 0 ? errors[0] : "Request validation failed.",
-            validation_errors = errors
+            ErrorDescription = errors.Length > 0 ? errors[0] : "Request validation failed.",
+            ValidationErrors = errors
         };
     }
 }

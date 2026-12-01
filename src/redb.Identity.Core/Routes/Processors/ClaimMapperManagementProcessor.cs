@@ -46,7 +46,7 @@ internal sealed class ClaimMapperManagementProcessor : IProcessor
             case "list":   await List(redb, exchange, ct); break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -169,10 +169,18 @@ internal sealed class ClaimMapperManagementProcessor : IProcessor
         { SetError(exchange, "validation_error", "Id is required"); return; }
 
         var bg = _context.GetIdentityServiceOrDefault<IBackgroundDeletionService>(exchange);
+        // Delete only a record of this resource: the typed load answers null for an unknown id
+        // and for the id of a record of another resource alike.
+        if (await redb.LoadAsync<ClaimMapperProps>(id).ConfigureAwait(false) is null)
+        {
+            SetError(exchange, "not_found", $"ClaimMapper {id} not found");
+            return;
+        }
+
         await IdentityDeletionHelper.DeleteAsync(redb, bg, id).ConfigureAwait(false);
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ClaimMapperDeleted;
         exchange.Properties["identity-event-data"] = new { Id = id };

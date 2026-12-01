@@ -1,5 +1,6 @@
 using redb.Identity.Contracts.Routes;
 using redb.Route.Controllers.Attributes;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Management.Controllers;
 
@@ -29,10 +30,10 @@ public class ImpersonationController : IdentityControllerBase
     {
         if (!long.TryParse(userId, out var id) || id <= 0)
         {
-            return new
+            return new ErrorResponse
             {
-                error = "invalid_request",
-                error_description = "userId must be a positive integer"
+                Error = "invalid_request",
+                ErrorDescription = "userId must be a positive integer"
             };
         }
 
@@ -53,10 +54,10 @@ public class ImpersonationController : IdentityControllerBase
     {
         if (!long.TryParse(userId, out var id) || id <= 0)
         {
-            return new
+            return new ErrorResponse
             {
-                error = "invalid_request",
-                error_description = "userId must be a positive integer"
+                Error = "invalid_request",
+                ErrorDescription = "userId must be a positive integer"
             };
         }
 

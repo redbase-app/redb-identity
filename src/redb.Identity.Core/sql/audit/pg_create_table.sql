@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS identity_audit_log (
     user_id      BIGINT,
     login        VARCHAR(200),
     client_id    VARCHAR(200),
+    actor_subject VARCHAR(200),
     ip_address   VARCHAR(50),
     user_agent   VARCHAR(500),
     -- Stored as text (not jsonb) so the dialect-agnostic parameter binding
@@ -46,6 +47,7 @@ ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS category   VARCHAR(50);
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS user_id    BIGINT;
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS login      VARCHAR(200);
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS client_id  VARCHAR(200);
+ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS actor_subject VARCHAR(200);
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS ip_address VARCHAR(50);
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS user_agent VARCHAR(500);
 ALTER TABLE identity_audit_log ADD COLUMN IF NOT EXISTS details    TEXT;

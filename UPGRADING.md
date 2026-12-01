@@ -3,6 +3,307 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.8.0
+
+### .NET 10 and .NET 11 only
+
+The redb.Identity packages target `net10.0` and `net11.0`. The `net8.0` and `net9.0` builds are gone: .NET 8 and
+.NET 9 reached end of support on 10 November 2026. The Docker images, the archives, the Tsak modules and
+`redb.Identity.Web` run on .NET 10 as before.
+
+Action: an application that hosts or calls redb.Identity on .NET 8 or .NET 9 either stays on 4.7.x or moves its
+target framework to `net10.0` (or `net11.0`) before taking this version. Nothing changes in the API or the
+configuration.
+
+### Group names are unique
+
+A group name is now unique across the whole group tree. Names are compared without surrounding whitespace, letter
+case or Unicode form, so `Admins`, `admins` and ` ADMINS ` are one name. The name keeps the spelling it was given;
+the comparison key is stored next to it. Creating a group, a child group or a SCIM group with a name that another
+group already has, and renaming a group to such a name, is refused with `409` (`scimType: "uniqueness"` on SCIM).
+The `displayName eq` filter of SCIM `/Groups` now compares the same way. LDAP group sync maps a group CN onto the
+existing group of that name in any case instead of creating a second one.
+
+Existing groups get their key at the first start of this version, oldest first. A group whose name another,
+older group already has keeps working without a key, and every start logs an error that names both groups by id
+and name. What to do:
+
+1. Before or after the upgrade, list the groups that share a name. On PostgreSQL:
+
+   ```sql
+   SELECT o._id, o._name, o._date_create
+   FROM _objects o JOIN _schemes s ON s._id = o._id_scheme
+   WHERE s._name = 'redb.Identity.Core.Models.GroupProps'
+     AND lower(btrim(o._name)) IN (
+       SELECT lower(btrim(o2._name))
+       FROM _objects o2 JOIN _schemes s2 ON s2._id = o2._id_scheme
+       WHERE s2._name = 'redb.Identity.Core.Models.GroupProps'
+       GROUP BY lower(btrim(o2._name)) HAVING count(*) > 1)
+   ORDER BY lower(btrim(o._name)), o._id;
+   ```
+
+   On SQL Server use `lower(ltrim(rtrim(o._name)))` in place of `lower(btrim(o._name))`; on SQLite `lower(trim(o._name))`.
+   These compare case and whitespace only; a pair that differs only in Unicode form shows up in the start log.
+2. For every pair, rename or remove all but one group (`PUT /api/v1/identity/groups/{id}` or the admin console).
+   Remember that the `groups` claim and `ScopeRequiredGroups` name a group by its name: check which of the two
+   your scope gates and token consumers mean before you rename.
+3. Restart. The renamed groups get their key; the start log has no group-name errors left.
+
+### Own host: one start call
+
+A process that runs Identity without a Tsak worker starts it with one call. The older entry point
+`redb.Identity.Core.InitRoute` is removed, and the modules no longer read options the host registered in its own
+container: `AddRedbIdentityServer(...)` on the host's services, or `IdentityTransportOptions`,
+`IdentityGrpcTransportOptions` and `IdentitySoapTransportOptions` configured there. Every module reads the
+`Identity` and `IdentityTransport` configuration sections, in an own host as in a worker. A host container that
+still registers `AddRedbIdentityServer` is refused at start with a message that says so.
+
+Replace the hand-built route context with:
+
+```csharp
+services.AddLogging();
+services.AddSingleton<IConfiguration>(configuration);
+services.AddRedb...(...);              // your redb provider, as before
+services.AddRedbIdentityHost();        // HTTP server manager and direct-vm registry
+await using var provider = services.BuildServiceProvider();
+
+await using var identity = await RedbIdentityHost.StartAsync(provider, configuration,
+    redb.Identity.Http.InitRoute.main);
+```
+
+with the settings moved into the configuration:
+
+```json
+{
+  "Identity": { "Issuer": "https://id.example.com/", "UsePropsSigningKeyStore": true },
+  "IdentityTransport": { "Http": { "PublicPort": 5002 } }
+}
+```
+
+`StartAsync` fails before anything listens when logging or `AddRedbIdentityHost()` is missing, when
+`Identity:Issuer` is missing or not an absolute URI, when neither `Identity:UsePropsSigningKeyStore` nor
+`Identity:AllowEphemeralKeys` is set, or when a facade is given without the `IdentityTransport` section. Dispose the
+returned host to stop it. A deployment in a Tsak worker needs no change.
+
+### Audit targets go through the outbox
+
+The external audit targets of `Identity:Audit:Targets` are no longer sent from the events route but through the
+delivery outbox (`identity_delivery_outbox`, created at start), by the same worker as webhooks, with retries. What
+to check:
+
+1. Give every enabled target a `Name`, unique among the enabled ones, at most 200 characters. The start stops with
+   a message naming `Identity:Audit:Targets:N:Name` when one is missing or taken twice.
+2. Delivery is at least once and unordered: after a failure the event is sent again, and two events may arrive in
+   either order. Consumers that must not see one event twice deduplicate by `eventId` (body) or `event_id`
+   (header); an SQL target does it with a unique key on `event_id`, which then refuses the repeat.
+3. Retries are per target: `TimeoutMs` (default 10000), `MaxAttempts` (default 10), `RetryBackoffMs` (default 1000,
+   doubling, at most 60 s). Set them on the targets whose consumer is slow or often down.
+4. Events arrive a few seconds later than before: the worker polls every `Identity:Delivery:PollInterval`
+   (default 2 s).
+
+The body and the headers a target receives are unchanged.
+
+### Admin TOTP confirm sends the setup token
+
+Confirming a TOTP enrollment through the management API failed with `400 invalid_request "Missing setup_token"`
+since the setup token was introduced: neither `POST /api/v1/identity/mfa/totp/confirm` nor
+`IdentityClient.ConfirmUserTotpAsync` passed it. The request now carries it, and the client method takes it.
+
+Before:
+
+```csharp
+var setup = await client.SetupUserTotpAsync(userId, username);
+await client.ConfirmUserTotpAsync(userId, code);
+```
+
+After:
+
+```csharp
+var setup = await client.SetupUserTotpAsync(userId, username);
+await client.ConfirmUserTotpAsync(userId, code, setup.GetProperty("setup_token").GetString()!);
+```
+
+Action: pass the `setup_token` of the setup answer to `ConfirmUserTotpAsync`, or add `"setupToken"` to the body of
+`POST /api/v1/identity/mfa/totp/confirm`. A confirm without it is refused with `400` (`setupToken is required.`).
+
+### E-mail MFA enrollment sends the code
+
+E-mail MFA could not be enrolled: setup sent nothing to the address, and confirm needed a code that only a sign-in
+challenge to an already confirmed address produced. Setup now sends the one-time code to the new address and answers
+with `mfa_state` next to `setup_token`; confirm takes the code with both. This applies to the admin endpoints
+(`POST /api/v1/identity/mfa/email/setup` and `/email/confirm`) and to self-service (`POST /api/v1/identity/me/mfa/setup`
+and `/confirm` with `"method": "email"`).
+
+The code goes out through the e-mail channel: the SMTP channel when `Smtp.Enabled` is on, or an
+`IEmailNotificationChannel` the host registers. Without one, setup answers `501 no_channel`. A second code inside
+`OtpCooldown` answers `429 rate_limited`, a failed delivery `502 delivery_failed`.
+
+Before:
+
+```csharp
+var setup = await client.SetupUserEmailAsync(userId, username, address);
+await client.ConfirmUserEmailAsync(userId, code, mfaState);
+```
+
+After:
+
+```csharp
+var setup = await client.SetupUserEmailAsync(userId, username, address);   // the code is now e-mailed to address
+await client.ConfirmUserEmailAsync(userId, code,
+    setup.GetProperty("mfa_state").GetString()!, setup.GetProperty("setup_token").GetString()!);
+```
+
+Action: pass `mfa_state` and `setup_token` of the setup answer to `ConfirmUserEmailAsync`, or add `"mfaState"` and
+`"setupToken"` to the body of `POST /api/v1/identity/mfa/email/confirm` (self-service: `mfa_state` and
+`setup_token`). A confirm without the setup token is refused with `400` (`setupToken is required.`). Make sure the
+e-mail channel is configured where e-mail MFA is offered.
+
+### The client needs the authority
+
+`redb.Identity.Client` used to build every protocol address from `BaseUrl`: `/connect/token`,
+`/connect/introspect`, `/connect/revocation`, `/connect/userinfo`, `/.well-known/openid-configuration` and
+`/.well-known/jwks`. With the management API on a port of its own (`IdentityTransport:Http:ManagementPort`) none of
+them is there, and each answered `404`. The client now follows one rule: `BaseUrl` is the address of the management
+API, `Authority` is the issuer, and every protocol address comes from the discovery document at
+`{Authority}/.well-known/openid-configuration`. The two may be the same address.
+
+This covers `AddIdentityClient` (`IdentityClientOptions`: `ClientCredentialsAccessTokenProvider`,
+`RequestTokenAsync`, `IntrospectTokenAsync`, `RevokeOAuthTokenAsync`, `GetUserInfoAsync`,
+`GetDiscoveryDocumentAsync`, `GetJwksAsync`) and `AddBackchannelIdentityClient` (`BackchannelIdentityClientOptions`).
+
+`Authority` has no default. A host that does not set it fails at start with an `OptionsValidationException`:
+`IdentityClientOptions.Authority is required: set it to the issuer of the Identity server ...` (or
+`BackchannelIdentityClientOptions.Authority ...`).
+
+The discovery document is read at the first use, not at start, and kept for the life of the client. If the server
+cannot be reached then, that call fails as a call to an unreachable server did before, and the next one reads the
+document again; the host keeps running.
+
+Action: set `Authority` to the issuer, the value of the server's `Identity:Issuer`.
+
+```csharp
+services.AddIdentityClient(o =>
+{
+    o.BaseUrl = new Uri("https://id.example.org");
+    o.Authority = new Uri("https://id.example.org");   // new, required
+    o.ClientId = "my-service";
+    o.ClientSecret = secret;
+    o.Scopes = ["identity:manage"];
+});
+services.AddClientCredentialsTokenProvider();
+
+services.AddBackchannelIdentityClient(o =>
+{
+    o.BaseUrl = new Uri("https://id.example.org");
+    o.Authority = new Uri("https://id.example.org");   // new, required
+    o.ClientId = "identity-backchannel";
+    o.ClientSecret = secret;
+});
+```
+
+The console of the `full` and `web` images sets both from `Identity:Authority`, which it already requires; nothing to
+do there.
+
+### The client asks for identity:manage by default
+
+`IdentityClientOptions.Scopes` defaulted to `identity.admin`. The server has no such scope: a client credentials
+request that kept the default was answered `400 invalid_scope`, so no working setup relied on it. The default is now
+`identity:manage`, the scope `BackchannelIdentityClientOptions` already asks for.
+
+`identity:manage` is the master management scope: a token that holds it passes every management endpoint, reads and
+changes alike. A client that sets no scopes now receives such a token when its service account is allowed to request
+`identity:manage`, and still gets `invalid_scope` when it is not.
+
+Action: none for a client that sets `Scopes`. A client that relied on the default and needs less sets a narrower
+scope, for example `o.Scopes = ["identity:read"]` for read-only access or a resource scope such as
+`identity:users:read`; the full list is `IdentityScopes` in `redb.Identity.Contracts` and the server's
+`scopes_supported`.
+
+### Back-channel logout addresses must be public https
+
+Not affected: relying parties whose `backchannel_logout_uri` is an `https` address on the public internet, and
+clients without a back-channel logout URI.
+
+Affected: a relying party reached on an internal network (a container network name, a private subnet, `localhost`)
+or over plain HTTP. From 4.8.0 the server checks every `backchannel_logout_uri` by default, with the same outbound
+rules as client keys and request objects: when it is registered through the management API or dynamic registration (refused with
+`validation_error` or `invalid_client_metadata`), and before every logout notification, also for clients registered
+by an earlier version. A refused notification is skipped and logged once per relying party and logout as
+`Backchannel logout to {client_id} refused: {reason}.`; the user's logout completes as before.
+
+Action, when such relying parties are expected: set the options for the cases you have, on every node.
+
+```json
+"Identity": {
+  "BackchannelLogout": {
+    "AllowPrivateNetworkTargets": true,
+    "RequireHttps": false
+  }
+}
+```
+
+With dynamic registration open (no `Identity:DynamicRegistrationInitialAccessToken`), allowing private targets lets
+any registrant choose such an address; set an initial access token in that case.
+
+4.7.8 has the same two options with open defaults (`RequireHttps=false`, `AllowPrivateNetworkTargets=true`); a
+deployment that set them there keeps its behaviour, and 4.8.0 makes the strict values the defaults.
+
+### request_uri needs registered addresses
+
+Not affected: a server with JAR off (`Features.EnableJar=false`, the default), clients that send the request object
+inline as `request`, and PAR (`urn:ietf:params:oauth:request_uri:` values). Nothing changes for them.
+
+Affected: a server with JAR on whose clients pass the request object by reference, as `request_uri`. From 4.8.0 the
+address is fetched only when it equals one of the client's registered `request_uris` (OIDC Dynamic Client
+Registration 1.0 §2), compared exactly: the whole value, query and fragment included. Any other address is answered
+`invalid_request_uri` and is never contacted. Discovery publishes `require_request_uri_registration: true`.
+
+Action, either of the two:
+
+1. Register each client's addresses before or right after the upgrade, through the management API, the console
+   (application, Protocol tab, "Request URIs") or, for a client that registered itself, its RFC 7592 update:
+
+   ```http
+   PUT /api/v1/identity/applications/{id}
+   Content-Type: application/json
+
+   { "requestUris": ["https://client.example.com/requests/authorize.jwt"] }
+   ```
+
+2. Or move with `Identity:Jar:RequireRequestUriRegistration=false`. A client without registered addresses then
+   keeps working as before, and every such request is logged as a warning naming its `client_id`. Register the
+   clients the log names, then remove the setting. A client that has registered addresses is held to them either way.
+
+### Webhook deliveries go through the outbox
+
+Webhook deliveries are no longer sent from memory but written to `identity_delivery_outbox` (created at start) and
+sent by the delivery worker, so they survive a restart. No setting has to change; the `Identity:Delivery` section
+tunes the worker, and its defaults are listed in the README, "Webhook delivery".
+
+What a receiver sees:
+
+1. A delivery may arrive more than once: every attempt of one delivery carries the same `X-RedbIdentity-Delivery`
+   id, and the body carries the event's `eventId`. Deduplicate by either.
+2. Two events may arrive in either order. Order by the event's `timestamp`, not by arrival.
+3. Events arrive up to `Identity:Delivery:PollInterval` (default 2 s) later than before.
+4. At most `Identity:Delivery:MaxParallelPerDestination` (default 2) deliveries to one subscriber are in flight at
+   once, and a delivery to a subscription that was deleted or disabled in the meantime is not sent.
+
+### Bounded client key cache
+
+The fetched key sets of `jwks_uri` addresses are now kept for at most `Identity:ClientKeys:MaxCachedKeySets`
+addresses (default 256; before, there was no bound). An address dropped from the cache is fetched again when it is
+needed next. Raise the value only when more than 256 clients authenticate with keys at their `jwks_uri`.
+
+### A jwks_uri registered through dynamic registration before 4.8.0
+
+Before 4.8.0, dynamic registration did not store a `jwks_uri`: 4.7.7 and earlier echoed it in the answer, 4.7.8
+leaves it out. From 4.8.0 it is stored and used: the keys at a `private_key_jwt` client's `jwks_uri` verify its client assertions.
+
+Action: a client that registered a `jwks_uri` before 4.8.0 and wants to use it sends it again in a registration
+update (`PUT /connect/register/{client_id}` with its registration access token). A request that carries both
+`jwks` and `jwks_uri` is refused with `invalid_client_metadata`.
+
 ## 4.7.5
 
 ### Idempotency records keep no secrets

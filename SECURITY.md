@@ -4,8 +4,10 @@
 
 | Version | Supported |
 |---------|-----------|
-| 3.6.x   | :white_check_mark: |
-| < 3.6   | :x: |
+| 4.7.x and later | :white_check_mark: |
+| < 4.7           | :x: |
+
+Fixes go into a patch of the supported lines; upgrade from an older version to get them.
 
 ## Reporting a Vulnerability
 
@@ -28,6 +30,12 @@ Please include:
 - Potential impact assessment
 
 We will acknowledge receipt within 48 hours and provide a timeline for a fix.
+
+What happens next: the report stays private while we confirm and fix it. The fix ships in a
+patch release; then we publish a GitHub security advisory on this repository that names the
+affected and patched versions and credits you, unless you ask not to be named. We request a CVE
+through GitHub for the advisory; if none has been assigned by the disclosure date agreed with
+you, the advisory is published under its GHSA ID and the CVE is added when it arrives.
 
 **Do NOT** open a public GitHub issue for a security problem. Everything else — bugs,
 questions, feature requests — belongs in the public tracker and is welcome from anyone.

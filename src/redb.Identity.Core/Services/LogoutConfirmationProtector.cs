@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Core.Services;
 
@@ -51,7 +52,7 @@ public sealed class LogoutConfirmationProtector
         State? state;
         try
         {
-            var payload = _protector.Unprotect(Convert.FromBase64String(protectedState));
+            var payload = _protector.Unprotect(Base64Canonical.Decode(protectedState));
             state = JsonSerializer.Deserialize<State>(payload);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or JsonException)

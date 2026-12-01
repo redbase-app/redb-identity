@@ -33,6 +33,13 @@ public class IdentityAuditOptions
     public bool PersistToProps { get; set; } = true;
 
     /// <summary>
+    /// Events of one route that go to the events route at the same time (the wire taps' thread pool profile
+    /// <c>identity-audit</c>). Up to 1000 more wait; past that the request that raised the event runs it
+    /// itself. Default: 8.
+    /// </summary>
+    public int TapConcurrency { get; set; } = 8;
+
+    /// <summary>
     /// List of audit targets. Each target is a redb.Route URI endpoint.
     /// </summary>
     public List<AuditTarget> Targets { get; set; } = [];
@@ -44,9 +51,23 @@ public class IdentityAuditOptions
 public class AuditTarget
 {
     /// <summary>
-    /// Human-readable name for this target (used in logs and diagnostics).
+    /// Name of this target, required and unique among the enabled targets: the outbox rows of the target
+    /// carry it (at most 200 characters), and logs and metrics name the target by it. Renaming a target
+    /// leaves its pending rows behind as <c>cancelled</c>.
     /// </summary>
     public string Name { get; set; } = string.Empty;
+
+    /// <summary>Attempts before a delivery to this target ends <c>failed</c>. Default: 10.</summary>
+    public int MaxAttempts { get; set; } = 10;
+
+    /// <summary>
+    /// Wait before the second attempt, in milliseconds; it doubles with every attempt, up to 60 seconds.
+    /// Default: 1000.
+    /// </summary>
+    public int RetryBackoffMs { get; set; } = 1000;
+
+    /// <summary>Time one attempt may take, in milliseconds. Default: 10000.</summary>
+    public int TimeoutMs { get; set; } = 10_000;
 
     /// <summary>
     /// Whether this target is active. Default: <c>false</c>.

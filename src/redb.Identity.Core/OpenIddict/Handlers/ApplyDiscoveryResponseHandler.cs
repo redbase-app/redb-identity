@@ -149,6 +149,11 @@ internal sealed class ApplyDiscoveryResponseHandler
             context.Response.RemoveParameter("request_uri_parameter_supported");
             context.Response["request_uri_parameter_supported"] = _identityOptions.Jar.EnableRequestUri;
 
+            // OIDC Discovery 1.0 §3: whether a request_uri must be pre-registered (request_uris metadata).
+            context.Response.RemoveParameter("require_request_uri_registration");
+            if (_identityOptions.Jar.EnableRequestUri)
+                context.Response["require_request_uri_registration"] = _identityOptions.Jar.RequireRequestUriRegistration;
+
             var jarAlgs = _identityOptions.Jar.AllowedSigningAlgorithms;
             if (jarAlgs.Length > 0)
             {
@@ -197,6 +202,12 @@ internal sealed class ApplyDiscoveryResponseHandler
         // the already-materialised Out.Body, so the wire-shape is canonical.
         if (exchange.Out?.Body is Dictionary<string, object?> body)
         {
+            // Device authorization and PAR read Basic client credentials as the token endpoint does
+            // (ExtractDeviceClientCredentialsHandler, ExtractPushedAuthorizationClientCredentialsHandler);
+            // OpenIddict's lists for them leave client_secret_basic out.
+            AddToStringArray(body, "device_authorization_endpoint_auth_methods_supported", "client_secret_basic");
+            AddToStringArray(body, "pushed_authorization_request_endpoint_auth_methods_supported", "client_secret_basic");
+
             DedupeStringArray(body, "dpop_signing_alg_values_supported");
             DedupeStringArray(body, "id_token_signing_alg_values_supported");
             DedupeStringArray(body, "code_challenge_methods_supported");
@@ -216,6 +227,22 @@ internal sealed class ApplyDiscoveryResponseHandler
 
         context.HandleRequest();
         return default;
+    }
+
+    /// <summary>Puts <paramref name="value"/> first in the string array under <paramref name="key"/> when the array is present.</summary>
+    private static void AddToStringArray(Dictionary<string, object?> body, string key, string value)
+    {
+        if (!body.TryGetValue(key, out var raw) || raw is not System.Collections.IEnumerable items || raw is string)
+            return;
+
+        var list = new List<object?> { value };
+        foreach (var item in items)
+        {
+            var s = item?.ToString();
+            if (s is not null && s != value)
+                list.Add(s);
+        }
+        body[key] = list;
     }
 
     private static void DedupeStringArray(Dictionary<string, object?> body, string key)

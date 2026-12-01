@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Contracts.Registration;
 
@@ -10,6 +11,7 @@ public sealed class DynamicRegistrationResponse
     [JsonPropertyName("client_id")]
     public string ClientId { get; set; } = default!;
 
+    [OneTimeSecret]
     [JsonPropertyName("client_secret")]
     public string? ClientSecret { get; set; }
 
@@ -58,15 +60,16 @@ public sealed class DynamicRegistrationResponse
     [JsonPropertyName("post_logout_redirect_uris")]
     public string[]? PostLogoutRedirectUris { get; set; }
 
-    /// <summary>RFC 7591 §3.2.1 — echoed JWKS when the client registered with <c>private_key_jwt</c> + inline <c>jwks</c>.</summary>
+    /// <summary>RFC 7591 §3.2.1 — the inline JWKS as stored for this client.</summary>
     [JsonPropertyName("jwks")]
     public System.Text.Json.JsonElement? JsonWebKeySet { get; set; }
 
-    /// <summary>RFC 7591 §3.2.1 — echoed JWKS URI when the client registered with <c>private_key_jwt</c> + <c>jwks_uri</c>.</summary>
+    /// <summary>RFC 7591 §3.2.1 — the <c>jwks_uri</c> as stored for this client; its keys verify client assertions and request objects.</summary>
     [JsonPropertyName("jwks_uri")]
     public string? JsonWebKeySetUri { get; set; }
 
     /// <summary>RFC 7592 §3: one-time bearer token granting access to the client configuration endpoint.</summary>
+    [OneTimeSecret]
     [JsonPropertyName("registration_access_token")]
     public string? RegistrationAccessToken { get; set; }
 
@@ -89,4 +92,15 @@ public sealed class DynamicRegistrationResponse
     /// <summary>N-4 (Session E, N4-7) — echoed per-client change-email URL whitelist.</summary>
     [JsonPropertyName("change_email_uris")]
     public string[]? ChangeEmailUris { get; set; }
+
+    /// <summary>OIDC Dynamic Client Registration 1.0 §2 <c>request_uris</c>, as stored.</summary>
+    [JsonPropertyName("request_uris")]
+    public string[]? RequestUris { get; set; }
+
+    /// <summary>
+    /// OIDC Dynamic Client Registration 1.0 §2 <c>request_object_signing_alg</c>: the algorithm this client signs
+    /// request objects with. One of the server's <c>request_object_signing_alg_values_supported</c>.
+    /// </summary>
+    [JsonPropertyName("request_object_signing_alg")]
+    public string? RequestObjectSigningAlg { get; set; }
 }

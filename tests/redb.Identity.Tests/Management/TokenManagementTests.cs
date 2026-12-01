@@ -95,8 +95,8 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((bool)body.success).Should().BeTrue();
+        var body = exchange.Out!.Body.Should().BeOfType<SuccessResponse>().Subject;
+        body.Success.Should().BeTrue();
         token.Props.Status.Should().Be(Statuses.Revoked);
         exchange.Properties["identity-event-type"].Should().Be("TokenRevoked");
     }
@@ -133,8 +133,8 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     [Fact]
@@ -146,8 +146,8 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("not_found");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("not_found");
     }
 
     // ── Revoke by user ──
@@ -179,8 +179,8 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((int)body.revokedCount).Should().Be(2);
+        var body = exchange.Out!.Body.Should().BeOfType<RevokedCountResponse>().Subject;
+        body.RevokedCount.Should().Be(2);
         items.Should().OnlyContain(t => t.Props.Status == Statuses.Revoked);
         exchange.Properties["identity-event-type"].Should().Be("TokensRevokedByUser");
     }
@@ -192,8 +192,8 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("validation_error");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("validation_error");
     }
 
     // ── Unknown operation ──
@@ -205,7 +205,7 @@ public class TokenManagementTests
 
         await _processor.Process(exchange);
 
-        var body = (dynamic)exchange.Out!.Body!;
-        ((string)body.error).Should().Be("invalid_operation");
+        var body = exchange.Out!.Body.Should().BeOfType<ErrorResponse>().Subject;
+        body.Error.Should().Be("invalid_operation");
     }
 }

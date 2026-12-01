@@ -64,7 +64,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
                 break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
-                exchange.Out.Body = new { error = "invalid_operation", error_description = $"Unknown operation: {operation}" };
+                exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
                 break;
         }
     }
@@ -170,8 +170,9 @@ internal sealed class ApplicationManagementProcessor : IProcessor
             created = (await manager.CreateAsync(descriptor, ct)) as RedbObject<ApplicationProps>
                 ?? throw new InvalidOperationException("Application manager returned unexpected entity type");
         }
-        catch (redb.Core.Exceptions.RedbUniqueViolationException)
+        catch (redb.Core.Exceptions.RedbUniqueViolationException violation)
         {
+            IdentityProcessorHelpers.CountUniqueViolation(_context, exchange, violation);
             // Concurrent writer won the race — the [RedbUnique] ClientId index rejected this
             // insert (V4-UNIQUE; typed on every provider, MSSQL included, which the retired
             // value_string index never covered). Same error as the app-level check above.
@@ -212,7 +213,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         if (app is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = "Application not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = "Application not found" };
             return;
         }
 
@@ -233,7 +234,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         if (app is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"Application {request.Id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"Application {request.Id} not found" };
             return;
         }
 
@@ -342,6 +343,15 @@ internal sealed class ApplicationManagementProcessor : IProcessor
                 app.Props.AccessTokenAudiences = null;
         }
 
+        // OIDC DCR §2 request_uris — PATCH semantics: empty array clears, null leaves alone. Stored as given:
+        // the authorization endpoint matches them exactly.
+        if (request.RequestUris != null)
+        {
+            err = IdentityProcessorHelpers.ValidateRequestUris(request.RequestUris);
+            if (err != null) { SetError(exchange, "validation_error", err); return; }
+            app.Props.RequestUris = request.RequestUris.Length == 0 ? null : request.RequestUris.Distinct(StringComparer.Ordinal).ToArray();
+        }
+
         // A.6 (Request Object) — PATCH semantics: empty string clears, null leaves alone.
         if (request.RequestObjectSigningAlg != null)
             app.Props.RequestObjectSigningAlg = request.RequestObjectSigningAlg.Length == 0
@@ -419,6 +429,14 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         }
 
         var bg = _context.GetIdentityServiceOrDefault<IBackgroundDeletionService>(exchange);
+        // Delete only a record of this resource: the typed load answers null for an unknown id
+        // and for the id of a record of another resource alike.
+        if (await _redb.LoadAsync<ApplicationProps>(id) is null)
+        {
+            SetError(exchange, "not_found", $"Application {id} not found");
+            return;
+        }
+
         // The client's tokens stop working with it: their entries are revoked before the record goes, so the
         // resource side, which checks the stored entry, refuses them at once.
         if (_context.GetIdentityServiceOrDefault<IOpenIddictTokenManager>(exchange) is { } tokens)
@@ -430,7 +448,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         _context.GetIdentityServiceOrDefault<IRegisteredClientOriginRegistry>(exchange)?.Invalidate();
 
         exchange.Out ??= new redb.Route.Core.Message();
-        exchange.Out.Body = new { success = true };
+        exchange.Out.Body = new SuccessResponse();
 
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ClientDeleted;
         exchange.Properties["identity-event-data"] = new { Id = id };
@@ -489,7 +507,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         if (app is null)
         {
             exchange.Out ??= new redb.Route.Core.Message();
-            exchange.Out.Body = new { error = "not_found", error_description = $"Application {id} not found" };
+            exchange.Out.Body = new ErrorResponse { Error = "not_found", ErrorDescription = $"Application {id} not found" };
             return;
         }
 
@@ -560,6 +578,7 @@ internal sealed class ApplicationManagementProcessor : IProcessor
         AccessTokenAudiences = app.Props.AccessTokenAudiences,
         // A.6
         RequestObjectSigningAlg = app.Props.RequestObjectSigningAlg,
+        RequestUris = app.Props.RequestUris,
         RequestObjectEncryptionAlg = app.Props.RequestObjectEncryptionAlg,
         RequestObjectEncryptionEnc = app.Props.RequestObjectEncryptionEnc,
         // A.7

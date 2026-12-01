@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using redb.Identity.Contracts.Common;
 
 namespace redb.Identity.Contracts.Scim;
 
@@ -33,6 +34,7 @@ public class ScimUser
     public bool Active { get; set; } = true;
 
     /// <summary>Write-only password (RFC 7643 §4.1 — writeOnly, never returned).</summary>
+    [OneTimeSecret]
     [JsonPropertyName("password")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Password { get; set; }

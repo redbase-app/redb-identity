@@ -37,15 +37,19 @@ internal sealed class RedbApplicationStore : IOpenIddictApplicationStore<RedbObj
     // Caches null too — defends against repeated lookups for unknown client_ids.
     private readonly Dictionary<string, RedbObject<ApplicationProps>?> _clientIdCache = new(StringComparer.Ordinal);
 
+    private readonly IClientKeyResolver? _keyResolver;
+
     public RedbApplicationStore(
         IRedbService redb,
         IBackgroundDeletionService? backgroundDeletion = null,
-        ILogger<RedbApplicationStore>? logger = null)
+        ILogger<RedbApplicationStore>? logger = null,
+        IClientKeyResolver? keyResolver = null)
     {
         ArgumentNullException.ThrowIfNull(redb);
         _redb = redb;
         _backgroundDeletion = backgroundDeletion;
         _logger = logger;
+        _keyResolver = keyResolver;
     }
 
     public async ValueTask<long> CountAsync(CancellationToken cancellationToken)
@@ -236,10 +240,15 @@ internal sealed class RedbApplicationStore : IOpenIddictApplicationStore<RedbObj
     {
         ArgumentNullException.ThrowIfNull(application);
 
-        if (string.IsNullOrEmpty(application.Props.JsonWebKeySet))
-            return new(result: null);
+        if (!string.IsNullOrEmpty(application.Props.JsonWebKeySet))
+            return new(JsonWebKeySet.Create(application.Props.JsonWebKeySet));
 
-        return new(JsonWebKeySet.Create(application.Props.JsonWebKeySet));
+        // RFC 7591 §2: without an inline set, the keys the client publishes at jwks_uri verify its client
+        // assertions (private_key_jwt), through the same guarded and cached fetch as JAR request objects.
+        if (_keyResolver is not null && !string.IsNullOrWhiteSpace(application.Props.JwksUri))
+            return _keyResolver.GetJsonWebKeySetAsync(application, forceRefresh: false, cancellationToken);
+
+        return new(result: null);
     }
 
     public ValueTask<ImmutableArray<string>> GetPermissionsAsync(

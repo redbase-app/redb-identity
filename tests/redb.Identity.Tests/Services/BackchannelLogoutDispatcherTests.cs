@@ -223,7 +223,7 @@ public sealed class BackchannelLogoutDispatcherTests
     [Fact]
     public async Task Dispatch_RefusesPlainHttp_WhileHttpsIsRequired()
     {
-        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o => o.RequireHttps = true);
+        var (dispatcher, handler, redb, apps) = CreateDispatcher();
         StubApp(apps, 710, "client-http", "http://rp-http.example.com/logout");
 
         (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 710L })).Should().Be(0);
@@ -237,29 +237,6 @@ public sealed class BackchannelLogoutDispatcherTests
         StubApp(apps, 720, "client-http", "http://rp-http.example.com/logout");
 
         (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 720L })).Should().Be(1);
-        handler.Requests.Should().ContainSingle();
-    }
-
-    [Fact]
-    public void On_4_7_x_the_check_is_off_by_default()
-    {
-        var defaults = new redb.Identity.Core.Configuration.BackchannelLogoutOptions();
-        defaults.RequireHttps.Should().BeFalse();
-        defaults.AllowPrivateNetworkTargets.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task Dispatch_WithTheDefaults_DeliversToAPrivateHttpAddress()
-    {
-        var (dispatcher, handler, redb, apps) = CreateDispatcher(configure: o =>
-        {
-            var d = new redb.Identity.Core.Configuration.BackchannelLogoutOptions();
-            o.RequireHttps = d.RequireHttps;
-            o.AllowPrivateNetworkTargets = d.AllowPrivateNetworkTargets;
-        });
-        StubApp(apps, 730, "client-internal", "http://10.0.0.5:8080/logout");
-
-        (await dispatcher.DispatchAsync(redb, Subject, sessionId: 0, new[] { 730L })).Should().Be(1);
         handler.Requests.Should().ContainSingle();
     }
 }

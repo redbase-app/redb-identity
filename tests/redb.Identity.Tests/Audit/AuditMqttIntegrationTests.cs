@@ -131,6 +131,8 @@ public class AuditMqttIntegrationTests : IAsyncLifetime
         _ctx = new RouteContext(_sp, "audit-mqtt-test");
         _ctx.AddComponent(new MqttComponent());
 
+        // The audit targets are sent through the delivery outbox; its table comes from this listener.
+        _ctx.AddLifecycleListener(new redb.Identity.Core.Module.IdentityDeliveryOutboxInitListener(_sp));
         _ctx.AddRoutes(new IdentityCoreRouteBuilder(
             _sp,
             Options.Create(identityOptions),

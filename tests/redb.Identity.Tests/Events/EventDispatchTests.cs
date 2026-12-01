@@ -77,7 +77,7 @@ public class EventDispatchTests
     // ── What leaves the dispatcher: the event and its own headers, nothing of the request ──
 
     private static readonly string[] EventHeaders =
-        ["event-type", "event_id", "event_type", "timestamp", "user_id", "client_id", "ip_address", "user_agent", "details"];
+        ["event-type", "event_id", "event_type", "timestamp", "user_id", "client_id", "actor_subject", "ip_address", "user_agent", "details"];
 
     /// <summary>The WireTap copy of a client-credentials POST /connect/token, as the HTTP facade hands it over.</summary>
     private static TestExchange TokenRequestCopy()

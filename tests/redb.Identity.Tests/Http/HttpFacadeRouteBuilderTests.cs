@@ -129,7 +129,7 @@ public class HttpFacadeRouteBuilderTests
     }
 
     [Fact]
-    public void CustomPort_Config_Reflected_In_Routes()
+    public void CustomHostAndPort_Config_Reflected_In_Routes()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -137,7 +137,7 @@ public class HttpFacadeRouteBuilderTests
         services.AddSingleton(Options.Create(new RedbIdentityOptions()));
         services.AddSingleton(Options.Create(new IdentityTransportOptions
         {
-            Http = new HttpTransportOptions { PublicPort = 9090 }
+            Http = new HttpTransportOptions { Host = "127.0.0.1", PublicPort = 9090 }
         }));
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
 
@@ -161,8 +161,12 @@ public class HttpFacadeRouteBuilderTests
             sp.GetRequiredService<IOptions<IdentityTransportOptions>>());
         ((IRouteBuilder)builder).Configure(null!);
 
+        // Every listener binds the configured address; none falls back to every interface.
         builder.Definitions.Should().AllSatisfy(d =>
-            d.GetFromUri().Should().Contain("9090"));
+        {
+            d.GetFromUri().Should().Contain("127.0.0.1:9090");
+            d.GetFromUri().Should().NotContain("0.0.0.0");
+        });
     }
 
     [Fact]

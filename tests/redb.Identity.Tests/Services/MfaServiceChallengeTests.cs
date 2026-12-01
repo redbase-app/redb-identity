@@ -241,6 +241,69 @@ public sealed class MfaServiceChallengeTests
         props.LastOtpSentAt.Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task CreateChallenge_Email_GoesThroughTheHostEmailChannel_WhenNoDeliveryChannelIsRegistered()
+    {
+        var mail = new InMemoryEmailNotificationChannel(new InlineEmailTemplateRegistry());
+        var sut = SutWithEmailChannel(Array.Empty<IMfaDeliveryChannel>(), mail);
+        SetupExistingProps(1, new MfaProps { Enabled = true, OtpEmail = "alice@example.test", EmailConfirmed = true });
+
+        var result = await sut.CreateChallengeAsync(1, "alice", "email", returnUrl: null);
+
+        result.Success.Should().BeTrue(result.Error);
+        var sent = mail.ForRecipient("alice@example.test").Should().ContainSingle().Subject;
+        sent.TemplateId.Should().Be(IdentityEmailTemplates.MfaCode);
+        sent.Vars["code"].Should().HaveLength(6);
+        sent.Vars["ttlMinutes"].Should().Be("5");
+    }
+
+    [Fact]
+    public async Task CreateChallenge_Email_UsesTheHostDeliveryChannel_WhenOneIsRegistered()
+    {
+        var mail = new InMemoryEmailNotificationChannel(new InlineEmailTemplateRegistry());
+        var sut = SutWithEmailChannel(new IMfaDeliveryChannel[] { _emailChannel }, mail);
+        SetupExistingProps(1, new MfaProps { Enabled = true, OtpEmail = "alice@example.test", EmailConfirmed = true });
+
+        var result = await sut.CreateChallengeAsync(1, "alice", "email", returnUrl: null);
+
+        result.Success.Should().BeTrue(result.Error);
+        _emailChannel.SentTo.Should().Be("alice@example.test");
+        mail.Messages.Should().BeEmpty("the host's own delivery channel for e-mail wins over the e-mail notification channel");
+    }
+
+    [Fact]
+    public async Task Setup_Email_WithoutAnyEmailChannel_AnswersNoChannel()
+    {
+        var sut = SutWithEmailChannel(Array.Empty<IMfaDeliveryChannel>(), mail: null);
+
+        var result = await sut.SetupAsync(1, "email", "alice", "alice@example.test");
+
+        result.SetupToken.Should().BeNull();
+        result.Extra!["error_code"].Should().Be("no_channel");
+    }
+
+    [Fact]
+    public async Task Setup_Sms_SendsNothing_AsBefore()
+    {
+        var result = await _sut.SetupAsync(1, "sms", "alice", "+79991234567");
+
+        result.SetupToken.Should().NotBeNullOrEmpty();
+        result.Extra.Should().NotContainKey("mfa_state", "SMS enrollment is unchanged: its setup sends no code");
+        _smsChannel.SentTo.Should().BeNull();
+    }
+
+    private MfaService SutWithEmailChannel(IMfaDeliveryChannel[] channels, IEmailNotificationChannel? mail) =>
+        new(
+            _redb,
+            new IMfaMethod[] { _emailMethod },
+            channels,
+            _stateProtector,
+            new MfaSetupTokenProtector(DataProtectionProvider.Create("redb-mfa-challenge-tests")),
+            Options.Create(_options),
+            RecoveryCodePepperProvider.ForTesting(),
+            NullLogger<MfaService>.Instance,
+            emailNotificationChannel: mail);
+
     /// <summary>Test fake for <see cref="IMfaDeliveryChannel"/>.</summary>
     private sealed class FakeDeliveryChannel : IMfaDeliveryChannel
     {

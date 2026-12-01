@@ -29,32 +29,19 @@ public static class InitRoute
         if (!context.HasComponent("soap"))
             context.AddComponent(new SoapComponent());
 
-        // Two boot paths, mirroring Core and the other facades:
-        //   1. Test fixtures / programmatic embedding — the host pre-registers
-        //      IConfigureOptions<IdentitySoapTransportOptions> on the root container.
-        //   2. Tsak.Worker .tpkg loading — the host root knows nothing about this facade, so the binder
-        //      reads "IdentityTransport" from the merged context configuration and the module host builds
-        //      a child ServiceProvider.
+        // One boot path, in a Tsak worker and in a host of its own alike: the binder reads
+        // "IdentityTransport" from the context's configuration and the module host builds a child
+        // ServiceProvider for this facade.
         var hostSp = context.GetServiceProvider()
                      ?? throw new InvalidOperationException(
                          "IServiceProvider not available on IRouteContext. " +
                          "Ensure the Identity SOAP module is loaded after DI is configured.");
 
-        var hostHasSoap = hostSp.GetServices<IConfigureOptions<IdentitySoapTransportOptions>>().Any();
-
-        IServiceProvider soapSp;
-        if (hostHasSoap)
-        {
-            soapSp = hostSp;
-        }
-        else
-        {
-            var bound = IdentitySoapConfigBinder.Bind(context);
-            var childSp = IdentitySoapModuleHost.Build(context, bound);
-            // Ensure the child container outlives the routes but dies with the context.
-            context.AddLifecycleListener(new SoapChildHostDisposeListener(childSp));
-            soapSp = childSp;
-        }
+        var bound = IdentitySoapConfigBinder.Bind(context);
+        var childSp = IdentitySoapModuleHost.Build(context, bound);
+        // Ensure the child container outlives the routes but dies with the context.
+        context.AddLifecycleListener(new SoapChildHostDisposeListener(childSp));
+        IServiceProvider soapSp = childSp;
 
         var options = soapSp.GetRequiredService<IOptions<IdentitySoapTransportOptions>>();
 
