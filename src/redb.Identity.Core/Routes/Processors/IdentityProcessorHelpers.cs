@@ -133,7 +133,7 @@ internal static partial class IdentityProcessorHelpers
     /// The same gate for a processor on a transacted route: the history lookup runs through
     /// <paramref name="redb"/>, the exchange's <see cref="IRedbService"/>, instead of a scope of the store's own.
     /// A second connection inside the route's transaction promotes it to a distributed one, which PostgreSQL
-    /// refuses unless max_prepared_transactions is set (doc/PERF_RULES.md rules 1, 5, 6).
+    /// refuses unless max_prepared_transactions is set.
     /// </summary>
     public static async ValueTask<string?> ValidatePasswordPolicyAsync(
         IExchange exchange,

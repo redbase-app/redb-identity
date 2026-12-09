@@ -3,6 +3,41 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.7.9
+
+### Federation uses only a verified e-mail
+
+A federation sign-in now uses the provider's e-mail only when the provider says it is verified: the OpenID Connect
+`email_verified` claim is `true`, or, for `Kind=github`, GitHub lists the address as verified. Only then does the
+e-mail become the login and the e-mail of a new account, and only then is linking offered when a local account
+already has that e-mail. Otherwise a new account gets the provider's subject as its login and no e-mail, and the
+address is kept only on the account's federated link. Accounts that already exist keep their login and e-mail.
+
+Who is affected: providers whose id_token carries no `email_verified` claim. Microsoft Entra ID (v2.0 endpoints,
+including the shipped `microsoft` entry with the `common` authority) and AD FS do not send it; check any other
+provider you use. Sign-in keeps working for their users; only the login and e-mail of accounts created from now on
+change.
+
+Action: nothing, if subject-based logins for new accounts are acceptable. If your applications rely on new
+accounts of such a provider having the e-mail as their login, and the provider controls its users' addresses (a
+single-tenant Entra ID or your own AD FS), set `TrustEmailWithoutClaim` on that provider:
+
+    Tsak__Contexts__identity.core__Override__Identity__FederationProviders__0__TrustEmailWithoutClaim=true
+
+Do not set it for a multi-tenant authority such as `https://login.microsoftonline.com/common/v2.0`: any tenant can
+put any address on its users there. An explicit `email_verified: false` is never overridden.
+
+A host with its own federation provider (its own `IFederatedAuthProvider` implementation) returns an
+`ExternalAuthResult` whose `EmailVerified` is `null`, so after the upgrade its e-mail is treated as unverified. If
+the identity provider behind it proves the address, mark the result in one line:
+
+    return ExternalAuthResult.Success(sub, name, email).WithEmailVerified(true);
+
+The phone follows the same rule: a federation sign-in still stores the provider's phone, but marks it verified
+(`phone_number_verified`) only when the result says `WithPhoneNumberVerified(true)`; a new number without that
+clears the mark. The built-in OpenID Connect and GitHub providers pass no phone. Password providers such as LDAP
+are not affected.
+
 ## 4.7.5
 
 ### Idempotency records keep no secrets

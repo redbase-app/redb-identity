@@ -52,15 +52,18 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
 {
     private readonly ISigningKeyStore _store;
     private readonly IOptions<RedbIdentityOptions> _options;
+    private readonly SigningKeyWindowWatch _watch;
     private readonly ILogger<PropsSigningKeyStoreOpenIddictPostConfigure> _logger;
 
     public PropsSigningKeyStoreOpenIddictPostConfigure(
         ISigningKeyStore store,
         IOptions<RedbIdentityOptions> options,
+        SigningKeyWindowWatch watch,
         ILogger<PropsSigningKeyStoreOpenIddictPostConfigure> logger)
     {
         _store = store;
         _options = options;
+        _watch = watch;
         _logger = logger;
     }
 
@@ -71,18 +74,38 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
         // The working set: NotAfter > now is the store's own server-side filter; NotBefore <= now keeps a key
         // scheduled for the future out until its time. Retired keys (NotAfter = the moment of retirement)
         // are not in this set, and nothing below reaches for them.
-        var now = DateTimeOffset.UtcNow;
-        var inWindow = _store.GetAllAsync().GetAwaiter().GetResult()
-            .Where(m => m.NotBefore <= now)
-            .ToImmutableArray();
+        var inWindow = ReadWorkingSet();
+
+        // A kind whose active key has lapsed while the node was up: mint its successor before the options are
+        // built, as the module start does. Only for a kind this node can already read keys of - an empty store
+        // is SigningKeyInitListener's to bootstrap, after the DataProtection key ring has been loaded.
+        var healed = false;
+        foreach (var kind in new[] { "signing", "encryption" })
+        {
+            if (inWindow.Any(m => m.IsActive && string.Equals(m.KeyKind, kind, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var known = _store.ListAllIncludingRetiredAsync().GetAwaiter().GetResult()
+                .Any(m => string.Equals(m.KeyKind, kind, StringComparison.OrdinalIgnoreCase));
+            if (!known)
+                continue;
+            _store.EnsureBootstrappedAsync(kind).GetAwaiter().GetResult();
+            healed = true;
+        }
+        if (healed)
+            inWindow = ReadWorkingSet();
+
+        // The first key of the set to leave its window ends this build: the watch drops the cached options
+        // then, and the rebuild sees the store as it is at that moment.
+        if (inWindow.Length > 0)
+            _watch.Arm(inWindow.Min(m => m.NotAfter));
 
         if (!inWindow.Any(m => string.Equals(m.KeyKind, "signing", StringComparison.OrdinalIgnoreCase)))
         {
             _logger.LogWarning(
                 "redb.Identity: PROPS signing-key store has no in-window signing key at OpenIddict post-configure time. " +
-                "OpenIddict will reject token-mint requests. SigningKeyInitListener should mint a fresh one " +
-                "on first context start; if you see this in steady state, every signing key has been retired " +
-                "and rotate must be called before clients can authenticate.");
+                "OpenIddict will reject token-mint requests. SigningKeyInitListener mints the first one on " +
+                "context start and a lapsed one is replaced here; if you see this in steady state, this node " +
+                "cannot decrypt the stored keys (check the DataProtection key ring and master key).");
         }
 
         var existingSigningKids = new HashSet<string>(
@@ -142,5 +165,13 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
             "redb.Identity: OpenIddict credentials reconciled from PROPS store ({Signing} signing, {Encryption} encryption, active_kid={ActiveKid})",
             options.SigningCredentials.Count, options.EncryptionCredentials.Count,
             inWindow.FirstOrDefault(x => x.IsActive && x.KeyKind == "signing")?.Kid ?? "(none)");
+    }
+
+    private ImmutableArray<SigningKeyMaterial> ReadWorkingSet()
+    {
+        var now = DateTimeOffset.UtcNow;
+        return _store.GetAllAsync().GetAwaiter().GetResult()
+            .Where(m => m.NotBefore <= now)
+            .ToImmutableArray();
     }
 }

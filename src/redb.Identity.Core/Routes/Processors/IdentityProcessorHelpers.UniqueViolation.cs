@@ -11,7 +11,7 @@ internal static partial class IdentityProcessorHelpers
     ///   <item>PostgreSQL (Npgsql): SQLSTATE <c>23505</c>.</item>
     ///   <item>SQL Server: errors <c>2601</c> (unique index) and <c>2627</c> (unique/PK constraint).</item>
     /// </list>
-    /// V4-UNIQUE (doc/v4/04 §1): the scheme-key catches moved to the typed
+    /// V4-UNIQUE: the scheme-key catches moved to the typed
     /// <c>RedbUniqueViolationException</c>. This duck-typed recognizer SURVIVES for the two
     /// places a raw driver violation can still reach Identity code:
     /// <list type="bullet">

@@ -71,7 +71,7 @@ internal sealed class SeedSystemScopesListener : IRouteLifecycleListener
             (IdentityScopes.ClaimsRead,          "Read claim mappers, definitions, and scope assignments."),
             (IdentityScopes.ClaimsWrite,         "Create, update, delete claim mappers, definitions, and scope assignments."),
 
-            (IdentityScopes.FederationRead,      "Read external identity providers (Google, Microsoft, OIDC, SAML)."),
+            (IdentityScopes.FederationRead,      "Read external identity provider configurations (OIDC, GitHub)."),
             (IdentityScopes.FederationWrite,     "Create, update, delete external identity provider configurations."),
 
             (IdentityScopes.WebhooksRead,        "Read outbound webhook subscriptions."),

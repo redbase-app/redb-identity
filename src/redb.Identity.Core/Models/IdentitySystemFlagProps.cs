@@ -21,7 +21,7 @@ namespace redb.Identity.Core.Models;
 /// The Props body is intentionally empty: this class exists only so a typed
 /// <c>Query&lt;IdentitySystemFlagProps&gt;()</c> binds to a known scheme. Bootstrap races
 /// are closed by the core's <c>ValueUnique</c> per-scheme unique index (V4-UNIQUE,
-/// doc/v4/03 §2, first-wins: the loser catches <c>RedbUniqueViolationException</c> and
+/// first-wins: the loser catches <c>RedbUniqueViolationException</c> and
 /// treats it as "already completed"); the pre-V4 artificial <c>(scheme_id, _name)</c>
 /// index from <see cref="Module.IdentityUniqueIndexesInitListener"/> is being retired.
 /// </para>

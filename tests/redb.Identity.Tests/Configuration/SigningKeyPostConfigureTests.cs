@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using AwesomeAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -60,6 +61,7 @@ public sealed class SigningKeyPostConfigureTests
         var sut = new PropsSigningKeyStoreOpenIddictPostConfigure(
             store,
             Options.Create(new RedbIdentityOptions { UsePropsSigningKeyStore = true, MintingKeySource = minting }),
+            new SigningKeyWindowWatch(new ServiceCollection().BuildServiceProvider(), NullLogger<SigningKeyWindowWatch>.Instance),
             NullLogger<PropsSigningKeyStoreOpenIddictPostConfigure>.Instance);
         sut.PostConfigure(null, options);
         return options;

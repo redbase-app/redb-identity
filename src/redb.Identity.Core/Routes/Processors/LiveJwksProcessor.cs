@@ -33,6 +33,18 @@ internal sealed class LiveJwksProcessor : IProcessor
     {
         var keys = await _store.GetAllAsync(ct).ConfigureAwait(false);
 
+        // The active signing key lapsed while the node was up and no token request has rebuilt the options
+        // since: mint its successor here too, so the JWKS never goes empty. Idempotent across nodes.
+        var now = DateTimeOffset.UtcNow;
+        if (!keys.Any(m => m.IsActive && m.NotBefore <= now
+                && string.Equals(m.KeyKind, "signing", StringComparison.OrdinalIgnoreCase))
+            && (await _store.ListAllIncludingRetiredAsync(ct).ConfigureAwait(false))
+                .Any(m => string.Equals(m.KeyKind, "signing", StringComparison.OrdinalIgnoreCase)))
+        {
+            await _store.EnsureBootstrappedAsync("signing", ct).ConfigureAwait(false);
+            keys = await _store.GetAllAsync(ct).ConfigureAwait(false);
+        }
+
         // Convert each stored SecurityKey to its public JWK form (no private material).
         // Filter to signing-kind only; encryption keys live in a separate part of the spec
         // (`use=enc`) and we currently advertise sign-only on this endpoint.

@@ -31,7 +31,7 @@ public class DiscoveryJwksTests
 
                 options.SetTokenEndpointUris("/connect/token");
                 options.SetIntrospectionEndpointUris("/connect/introspect");
-                options.SetRevocationEndpointUris("/connect/revoke");
+                options.SetRevocationEndpointUris("/connect/revocation");
                 options.SetConfigurationEndpointUris("/.well-known/openid-configuration");
                 options.SetJsonWebKeySetEndpointUris("/.well-known/jwks");
 

@@ -57,6 +57,9 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
     public const string TestRedirectUri = "http://localhost/callback";
     public const string DynamicRegAccessToken = "e2e-dynreg-initial-token-2026";
 
+    /// <summary>The one configured federation provider, answered by a <see cref="FakeFederatedAuthProvider"/>.</summary>
+    public const string FederationProviderId = "e2e-federation";
+
     // Scope-authorization fixtures: a gated scope ("identity:admin") and a group
     // ("identity-admins") that user-bound flows must belong to in order to obtain
     // the gated scope. Configured via RedbIdentityOptions.ScopeRequiredGroups.
@@ -298,6 +301,23 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // The back-channel logout tests receive on a loopback listener over http.
         identityOptions.BackchannelLogout.AllowPrivateNetworkTargets = true;
         identityOptions.BackchannelLogout.RequireHttps = false;
+        // Federation on, with one configured provider served by a fake: discovery then names the provider and
+        // its sign-in address, and the HTTP facade mounts the challenge and callback routes, so a test can
+        // call the address discovery gives. The fake is registered before AddRedbIdentityServer, so it wins
+        // the lookup by ProviderId over the OIDC provider the configuration entry would build.
+        identityOptions.Features.EnableFederation = true;
+        identityOptions.FederationProviders =
+        [
+            new FederationProviderConfig
+            {
+                ProviderId = FederationProviderId,
+                DisplayName = "E2E federation",
+                Authority = "http://localhost:1",
+                ClientId = "e2e-federation-client",
+                ClientSecret = "e2e-federation-secret",
+            }
+        ];
+        services.AddSingleton<IFederatedAuthProvider>(new FakeFederatedAuthProvider { ProviderId = FederationProviderId });
         services.AddSingleton(Options.Create(identityOptions));
 
         // H6/H7/H9: enable audit + PROPS persistence so e2e protocol tests can assert audit emission.
@@ -314,6 +334,7 @@ public sealed class ProductionHttpFixture : IAsyncLifetime
         // that Issuer and Features are bound from one Identity:* section in
         // context.json.
         transportOptions.Shared = identityOptions.Shared;
+        transportOptions.FederationProviders = identityOptions.FederationProviders;
         services.AddSingleton(Options.Create(transportOptions));
 
         // *** PRODUCTION bootstrap — real OpenIddict stores + pipeline ***

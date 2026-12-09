@@ -614,7 +614,7 @@ internal sealed class RedbTokenStore : IOpenIddictTokenStore<RedbObject<TokenPro
         ArgumentNullException.ThrowIfNull(token);
         // V4-UNIQUE: the key lives in Props under [RedbUnique]. Before V4 this method wrote
         // ONLY the value_string mirror, leaving _values.ReferenceId empty for store-created
-        // tokens; the boot backfill repaired existing rows (doc/v4/04 §3).
+        // tokens; the boot backfill repaired existing rows.
         token.Props.ReferenceId = identifier;
         return default;
     }

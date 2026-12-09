@@ -123,7 +123,7 @@ public static class InitRoute
         // so it can look up scheme ids against an already-bootstrapped database.
         context.AddLifecycleListener(new IdentityUniqueIndexesInitListener(identitySp));
 
-        // V4-UNIQUE transition backfill (doc/v4/04 §3): copy the value_string mirrors of pre-V4
+        // V4-UNIQUE transition backfill: copy the value_string mirrors of pre-V4
         // rows into Props so [RedbUnique] keys exist for them and GetByUniqueAsync sees legacy
         // data. Idempotent, with a convergence flag. MUST run before the seed listeners - they
         // look up by unique key and would otherwise recreate legacy-seeded rows. It had been

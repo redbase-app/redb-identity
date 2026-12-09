@@ -194,8 +194,8 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         // connection. The route transaction runs on the connection redb.Route caches on the exchange,
         // so the stores wrote OUTSIDE it (no atomicity), and the second connection then blocked on the
         // row locks the first one held while the first awaited the call that opened the second.
-        // Deadlock, cleared only by the 30s transaction timeout — doc/PERF_RULES.md, rule 1. Not a
-        // SQLite quirk: the rule is written about Npgsql; SQLite (single writer) only made it louder.
+        // Deadlock, cleared only by the 30s transaction timeout. Not a
+        // SQLite quirk: it happens on Npgsql as well; SQLite (single writer) only made it louder.
         //
         // HostRedbScope now binds IRedbService to the exchange's instance (see IdentityExchangeAccessor),
         // so the stores enlist in this transaction instead of fighting it. Same reason the addon

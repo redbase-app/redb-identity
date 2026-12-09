@@ -24,7 +24,7 @@ namespace redb.Identity.Core.Services;
 /// expired reservation is refreshed in place rather than inserted a second time.
 /// </para>
 /// <para>
-/// The key is hashed for the reason the idempotency record's is (owner decision R5(v)):
+/// The key is hashed for the reason the idempotency record's is:
 /// <c>jti</c> is chosen by the client and unbounded, while <c>ValueUnique</c> is capped at 440
 /// characters. Rows written before the key existed carry none; the lookup still finds them,
 /// and the cleanup timer removes them within one TTL.

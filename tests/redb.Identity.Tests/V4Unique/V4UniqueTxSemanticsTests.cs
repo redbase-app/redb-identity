@@ -12,7 +12,7 @@ using Xunit;
 namespace redb.Identity.Tests.V4Unique;
 
 /// <summary>
-/// Probe scheme for the V4-UNIQUE refactoring (doc/v4/00-PLAN.md, F0). Deliberately its own
+/// Probe scheme for the transaction semantics of redb unique keys. Deliberately its own
 /// scheme so no production Identity scheme is touched; keys are Guid-unique per run because
 /// the PG/MSSQL test database is shared and never cleaned.
 /// </summary>

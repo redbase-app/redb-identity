@@ -14,7 +14,7 @@ public class ScopeProps
     /// <c>[RedbUnique]</c> (all three providers). Point lookup:
     /// <c>GetByUniqueAsync&lt;ScopeProps&gt;(p =&gt; p.ScopeName, name)</c>.
     /// V4-UNIQUE: replaced the <c>[RedbIgnore]</c> + <c>value_string</c> mirror; the mirror
-    /// is no longer written — legacy rows are repaired by the boot backfill (doc/v4/04 §3).
+    /// is no longer written — legacy rows are repaired by the boot backfill.
     /// </summary>
     [RedbUnique]
     public string? ScopeName { get; set; }

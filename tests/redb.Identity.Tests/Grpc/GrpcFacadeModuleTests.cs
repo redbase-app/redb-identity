@@ -19,7 +19,7 @@ namespace redb.Identity.Tests.Grpc;
 /// <para>
 /// Everything except Tsak's own ALC loading is exercised here: <c>InitRoute.main</c> is called exactly the
 /// way the worker calls it. What this cannot cover is the packaging path — that is verified by loading the
-/// <c>.tpkg</c> in a worker (see <c>doc/gRPC/CHECKLIST.md</c>, F0).
+/// <c>.tpkg</c> in a worker.
 /// </para>
 /// </summary>
 public class GrpcFacadeModuleTests : IAsyncLifetime
@@ -112,7 +112,7 @@ public class GrpcFacadeModuleTests : IAsyncLifetime
             "the management surface must be registered by the module, not only by the tests");
 
         routeIds.Count(id => id.StartsWith("grpc-identity-manage-", StringComparison.Ordinal))
-            .Should().Be(40, "all five groups ship, or the count says which are missing");
+            .Should().Be(41, "all five groups ship, or the count says which are missing");
     }
 
     [Fact]

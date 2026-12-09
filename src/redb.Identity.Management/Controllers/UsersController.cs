@@ -73,6 +73,20 @@ public class UsersController : IdentityControllerBase
         return await Forward(IdentityEndpoints.ManageUsers, "admin-reset-password", request);
     }
 
+    /// <summary>
+    /// Admin-side removal of a user's links to the external identities of one provider: every link
+    /// record of that provider and the external id stored for it on the profile, as the owner's own
+    /// unlink does. No last-sign-in-method guard: the operator may cut off an identity that should
+    /// not reach the account. The user's sessions are not ended here.
+    /// </summary>
+    [HttpDelete("{id}/federated-identities/{providerId}")]
+    public async Task<object?> RemoveFederatedIdentity(
+        [FromRoute("id")] string id, [FromRoute("providerId")] string providerId)
+    {
+        return await Forward(IdentityEndpoints.ManageUsers, "remove-federated-identity",
+            new Dictionary<string, object?> { ["id"] = id, ["providerId"] = providerId });
+    }
+
     [HttpGet("search")]
     public async Task<object?> Search(
         [FromQuery("query")] string query,

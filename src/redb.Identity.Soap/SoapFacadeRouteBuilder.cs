@@ -18,7 +18,7 @@ namespace redb.Identity.Soap;
 /// <para>
 /// Scope is the service-to-service subset, as on gRPC. Browser flows stay on HTTP because they need a
 /// browser, redirects and a cookie session; DPoP stays on HTTP because RFC 9449 binds its proof to an
-/// HTTP method and URL. See <c>doc/SOAP/README.md</c>.
+/// HTTP method and URL.
 /// </para>
 /// </summary>
 public class SoapFacadeRouteBuilder : RouteBuilder

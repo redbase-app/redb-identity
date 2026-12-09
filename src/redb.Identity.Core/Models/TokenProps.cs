@@ -31,7 +31,7 @@ public class TokenProps
     /// on all three providers; NULL (non-reference tokens) never participates.
     /// V4-UNIQUE note: this property was always stored, but the store wrote the id only into
     /// the <c>value_string</c> mirror, so <c>_values</c> could be empty for store-created
-    /// tokens — the transition backfill repairs that (doc/v4/04).
+    /// tokens — the transition backfill repairs that.
     /// </summary>
     [RedbUnique]
     public string? ReferenceId { get; set; }

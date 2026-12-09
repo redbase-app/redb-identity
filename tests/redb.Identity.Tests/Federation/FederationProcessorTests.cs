@@ -124,7 +124,7 @@ public class FederationProcessorTests : IDisposable
                 displayName: $"Alice Fed {uniqueCode}",
                 email: expectedEmail,
                 givenName: "Alice",
-                familyName: "Federation");
+                familyName: "Federation").WithEmailVerified(true);
 
         // Step 1: Challenge → get encrypted state
         var challengeBody = new Dictionary<string, object?>
@@ -204,7 +204,7 @@ public class FederationProcessorTests : IDisposable
             displayName: $"Direct Test {uniqueCode}",
             email: email,
             givenName: "Direct",
-            familyName: "Test");
+            familyName: "Test").WithEmailVerified(true);
 
         using var scope = _fx.ServiceProvider.CreateScope();
         var loginService = scope.ServiceProvider.GetRequiredService<LoginService>();
@@ -230,7 +230,7 @@ public class FederationProcessorTests : IDisposable
                 displayName: $"Minimal {uniqueCode}",
                 email: expectedEmail,
                 givenName: "Min",
-                familyName: "Test");
+                familyName: "Test").WithEmailVerified(true);
 
         var state = await DoChallenge();
         var result = await DoCallback(uniqueCode, state);
@@ -253,7 +253,7 @@ public class FederationProcessorTests : IDisposable
                 displayName: $"Bob Original {uniqueCode1}",
                 email: email1,
                 givenName: "Bob",
-                familyName: "Original");
+                familyName: "Original").WithEmailVerified(true);
 
         var state1 = await DoChallenge();
         var result1 = await DoCallback(uniqueCode1, state1);
@@ -271,7 +271,7 @@ public class FederationProcessorTests : IDisposable
                 displayName: $"Bob Updated {uniqueCode1}",
                 email: email2,
                 givenName: "Bobby",
-                familyName: "Updated");
+                familyName: "Updated").WithEmailVerified(true);
 
         // Second login — same sub → same user, synced profile
         var state2 = await DoChallenge();
@@ -410,7 +410,7 @@ public class FederationProcessorTests : IDisposable
         var sub = $"replay-sub-{uniqueCode}";
 
         _fx.FakeProvider.CallbackHandler = (code, codeVerifier, nonce) =>
-            ExternalAuthResult.Success(externalId: sub, displayName: $"Replay User {uniqueCode}", email: $"{uniqueCode}@test.com");
+            ExternalAuthResult.Success(externalId: sub, displayName: $"Replay User {uniqueCode}", email: $"{uniqueCode}@test.com").WithEmailVerified(true);
 
         // First callback with valid state — succeeds and consumes the jti.
         var state = await DoChallenge();

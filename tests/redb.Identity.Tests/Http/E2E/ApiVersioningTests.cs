@@ -8,8 +8,7 @@ using Xunit;
 namespace redb.Identity.Tests.Http.E2E;
 
 /// <summary>
-/// Validates the URL-versioning contract documented in
-/// <c>doc/API_VERSIONING.md</c>:
+/// Validates the URL-versioning contract of the HTTP facade:
 /// <list type="bullet">
 ///   <item>Custom management API lives under <c>/api/v1/identity/</c>.</item>
 ///   <item>The pre-E3 path <c>/api/identity/</c> is no longer routed (404).</item>
@@ -57,7 +56,7 @@ public class ApiVersioningTests
         var resp = await _http.SendAsync(req);
 
         resp.StatusCode.Should().Be(HttpStatusCode.NotFound,
-            "the pre-E3 /api/identity/* path is not retained — see doc/API_VERSIONING.md");
+            "the pre-E3 /api/identity/* path is not retained");
     }
 
     // ── OIDC + RFC 8414 discovery ──
@@ -100,7 +99,7 @@ public class ApiVersioningTests
     // The positive case ("/scim/v2/* is reachable") is exercised across many
     // tests in tests/Scim/, against ProductionHttpFixture which actually
     // enables the SCIM facade. Here we only assert the negative: SCIM must
-    // NOT also be mounted under /api/v1/ — see doc/API_VERSIONING.md.
+    // NOT also be mounted under /api/v1/: RFC 7644 fixes its own path.
 
     [Fact]
     public async Task Scim_Endpoint_Is_Not_Also_Mounted_Under_V1_Prefix()

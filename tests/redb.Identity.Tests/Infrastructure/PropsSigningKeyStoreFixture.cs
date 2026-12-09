@@ -91,6 +91,11 @@ public sealed class PropsSigningKeyStoreFixture : IAsyncLifetime
         await redb.SyncSchemeAsync<SigningKeyProps>();
         await redb.InitializeTypeRegistryAsync();
 
+        // What RedbXmlRepositoryInitListener does in the module: load the stored DataProtection key ring
+        // before anything protects. Without it this service provider starts with an empty ring, creates
+        // its own key, and cannot read the signing keys another fixture of the same database stored.
+        await _sp.GetRequiredService<RedbXmlRepository>().ReloadAsync(redb);
+
         // What SigningKeyInitListener does in the module: both kinds, before OpenIddict first reads its
         // options — the post-configure that fills the credentials runs on that first read.
         await Store.EnsureBootstrappedAsync("signing");

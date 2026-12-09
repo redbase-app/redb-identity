@@ -73,7 +73,7 @@ public abstract class ScimControllerBase : IdentityControllerBase
             PropagateInnerResponse(exchange);
 
             // Identity pipeline convention: business processors write the response into
-            // exchange.In.Body (see memory note identity-response-body-convention.md);
+            // exchange.In.Body;
             // PipelineProcessor never synthesises Out from In (Camel-compliant). Read from
             // Out when present, else fall back to In — applies to body and to all hint headers.
             var responseSource = exchange.Out ?? exchange.In;

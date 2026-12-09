@@ -65,7 +65,7 @@ public class DiscoveryJwksE2ETests
 
         json.TryGetProperty("revocation_endpoint", out var ep).Should().BeTrue(
             "discovery must advertise revocation endpoint");
-        ep.GetString().Should().Contain("/connect/revok");
+        ep.GetString().Should().EndWith("/connect/revocation");
     }
 
     [Fact]

@@ -73,7 +73,7 @@ public static class InitRoute
         // The protocol surface: token, introspect, revoke, userinfo, discovery, jwks, plus the envelope.
         routeContext.AddRoutes(new GrpcFacadeRouteBuilder(options));
 
-        // The management surface. Registered here and not only in tests: without this line the forty admin
+        // The management surface. Registered here and not only in tests: without this line the admin
         // operations exist, are covered, and are unreachable in every real deployment — while the log line
         // above still announces a management port, so it reads as configured. A live worker showed
         // `identity.grpc` starting with 7 endpoints instead of 47, which is how this was found.

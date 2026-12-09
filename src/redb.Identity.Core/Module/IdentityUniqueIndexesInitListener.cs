@@ -7,11 +7,10 @@ using redb.Route.Abstractions;
 namespace redb.Identity.Core.Module;
 
 /// <summary>
-/// V4-UNIQUE remainder of the pre-V4 artificial-index bootstrap (doc/v4/04 §2). The eight
+/// V4-UNIQUE remainder of the pre-V4 artificial-index bootstrap. The eight
 /// per-scheme partial indexes on <c>_objects</c> moved to the core's <c>[RedbUnique]</c> /
 /// <c>ValueUnique</c> machinery and are DROPPED by <see cref="V4UniqueBackfillListener"/>
-/// once the transition backfill has run clean. ONE index stays, by owner decision R1
-/// (doc/v4/00-PLAN.md §6):
+/// once the transition backfill has run clean. ONE index stays:
 ///
 /// <para>
 /// <b>UX_users_email</b> — a partial unique index straight on the core <c>_users(_email)</c>
@@ -58,7 +57,7 @@ internal sealed class IdentityUniqueIndexesInitListener : IRouteLifecycleListene
             return;
         }
 
-        // ── UX_users_email (R1 — stays by owner decision) ────────────────────────────────
+        // ── UX_users_email (stays) ──────────────────────────────────────────────────────────
         // Partial (WHERE _email IS NOT NULL) so the many null-email users don't collide —
         // also what lets it work on SQL Server, whose plain UNIQUE allows a single NULL.
         // Case-folding is the processors' job (lower-invariant before insert).

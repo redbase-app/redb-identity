@@ -19,7 +19,6 @@ namespace redb.Identity.Grpc;
 /// Scope is the service-to-service subset of the protocol. Browser flows (authorize, login, consent, MFA
 /// pages, device verification) stay on HTTP: they need a browser, redirects and a cookie session. DPoP
 /// stays on HTTP too — RFC 9449 binds its proof to the HTTP method and URL.
-/// See <c>doc/gRPC/ARCHITECTURE.md</c>.
 /// </para>
 /// </summary>
 public class GrpcFacadeRouteBuilder : RouteBuilder
@@ -177,7 +176,7 @@ public class GrpcFacadeRouteBuilder : RouteBuilder
             builder = builder.ConnectionFactory(TlsFactoryName);
 
             // mTLS is opt-in: deployments without a client-certificate PKI must not be blocked. For the
-            // management port it is the recommended production setting — see doc/gRPC/OPEN_QUESTIONS.md.
+            // management port it is the recommended production setting.
             if (Enum.TryParse<GrpcClientCertificateMode>(grpc.ClientCertificateMode, ignoreCase: true, out var mode)
                 && mode != GrpcClientCertificateMode.NoCertificate)
             {

@@ -14,8 +14,8 @@ using Xunit;
 namespace redb.Identity.Tests.V4Unique;
 
 /// <summary>
-/// F3 of the V4-UNIQUE refactoring (doc/v4/03): Mfa/UserExt keyed by <c>[RedbUnique]</c>
-/// UserId (owner decision R3a), SystemFlag and IdempotencyRecord keyed by <c>ValueUnique</c>
+/// F3 of the V4-UNIQUE refactoring: Mfa/UserExt keyed by <c>[RedbUnique]</c>
+/// UserId, SystemFlag and IdempotencyRecord keyed by <c>ValueUnique</c>
 /// (R5v — SHA-256 of the composite). These are PARITY tests, not red-before: the pre-V4
 /// artificial indexes on <c>_key</c>/<c>_name</c> existed on all three providers — F3 moves
 /// the enforcement, it does not close a hole (unlike F1/F2).

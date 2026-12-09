@@ -89,8 +89,7 @@ public sealed class RedbRouteOpenIddictServerHandler
         // connection. A route-level redb transaction runs on the connection redb.Route caches on the
         // exchange, so every store write landed outside it: no atomicity — and the second connection
         // then blocked on the row locks the first one held while the first awaited this very call.
-        // Deadlock, cleared only by the 30s transaction timeout. That is rule 1 of doc/PERF_RULES.md,
-        // and it is why WithRedbTx had to be stripped from the token route.
+        // Deadlock, cleared only by the 30s transaction timeout. That is why WithRedbTx had to be stripped from the token route.
         //
         // With the exchange in hand, HostRedbScope binds IRedbService to the exchange's instance —
         // the one enlisted into the route's ambient transaction. One connection, one transaction,

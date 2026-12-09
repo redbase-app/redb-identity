@@ -28,6 +28,7 @@ public sealed class LdapExternalUserProvider : IExternalUserProvider, IAsyncDisp
 
     public string ProviderName => _options.ProviderName;
     public int Priority => _options.Priority;
+    public IReadOnlyCollection<string> AcceptedSyncProviderNames => _options.EffectiveAcceptSyncProviderNames;
     internal LdapProviderOptions Options => _options;
 
     public LdapExternalUserProvider(

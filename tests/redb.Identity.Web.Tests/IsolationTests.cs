@@ -46,7 +46,7 @@ public class IsolationTests
 
         violations.Should().BeEmpty(
             "redb.Identity.Web MUST only reference {0}; found forbidden refs: {1}. " +
-            "See redb.Identity/doc/webplan/00-PREAMBLE.md (BFF isolation HARDLINE).",
+            "The BFF talks to Identity only through Contracts and Client.",
             string.Join(", ", AllowedIdentityRefs),
             string.Join(", ", violations));
     }

@@ -9,6 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Server;
 using OpenIddict.Validation;
 using redb.Core;
+using redb.Core.Exceptions;
 using redb.Core.Models.Entities;
 using redb.Identity.Core.Models;
 
@@ -247,18 +248,32 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .GetRequiredService<IDataProtectionProvider>()
             .CreateProtector(ProtectorPurpose);
 
-        var hasActive = await redb.Query<SigningKeyProps>()
-            .Where(k => k.KeyKind == keyKind && k.IsActive)
+        // A key counts only while it is active AND inside its validity window. Asking only "is there an
+        // active row" let a store whose active key had lapsed look bootstrapped: nothing was minted, the
+        // working set (GetAllAsync) was empty, and OpenIddict could neither sign nor build its options.
+        var now = DateTimeOffset.UtcNow;
+        var hasUsable = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
             .AnyAsync()
             .ConfigureAwait(false);
-        if (hasActive)
+        if (hasUsable)
             return;
+
+        // The conditional write. The new row's object key names the row it succeeds - the newest row of
+        // this kind, or none in an empty store - so every node that finds the same state writes the same
+        // key and the database lets exactly one of them in. The losers read the winner's key afterwards;
+        // two nodes healing the same lapse cannot leave two active keys behind.
+        var newest = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind)
+            .OrderByDescendingRedb(o => o.DateCreate)
+            .FirstOrDefaultAsync()
+            .ConfigureAwait(false);
+        var succession = $"signing-key:{keyKind}:after:{newest?.Props.Kid ?? "none"}";
 
         var (algorithm, pemBytes) = GenerateKey(keyKind);
         var kid = "k_" + Guid.NewGuid().ToString("N");
         var protectedPem = Convert.ToBase64String(protector.Protect(pemBytes));
 
-        var now = DateTimeOffset.UtcNow;
         var obj = new RedbObject<SigningKeyProps>(new SigningKeyProps
         {
             Kid = kid,
@@ -270,32 +285,42 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             IsActive = true,
         });
         obj.name = kid;
+        obj.value_unique = succession;
 
         try
         {
             await redb.SaveAsync(obj).ConfigureAwait(false);
+        }
+        catch (RedbUniqueViolationException ex) when (ex.Kind == RedbUniqueViolationKind.ObjectKey)
+        {
+            _logger.LogInformation(
+                "redb.Identity: another node minted the {Kind} key that succeeds {Predecessor}; continuing with it",
+                keyKind, newest?.Props.Kid ?? "(none)");
+            return;
+        }
+
+        // Demote the lapsed active rows, as a rotation does. They are already outside the working set,
+        // so nothing that validated before stops validating.
+        var lapsed = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind && k.IsActive && k.Kid != kid)
+            .ToListAsync()
+            .ConfigureAwait(false);
+        foreach (var row in lapsed)
+        {
+            row.Props.IsActive = false;
+            await redb.SaveAsync(row).ConfigureAwait(false);
+        }
+
+        InvalidateOpenIddictOptionsCache(scope.ServiceProvider);
+
+        if (newest is null)
             _logger.LogInformation(
                 "redb.Identity: bootstrapped signing key kind={Kind} kid={Kid} algorithm={Alg}",
                 keyKind, kid, algorithm);
-        }
-        catch (Exception ex)
-        {
-            // Racy bootstrap: another replica may have written the first key concurrently.
-            // Check-then-rethrow-if-nothing-there would be nice but we cannot distinguish
-            // unique-violation cleanly without provider-specific plumbing; re-read and log.
-            var collisionWinner = await redb.Query<SigningKeyProps>()
-                .Where(k => k.KeyKind == keyKind && k.IsActive)
-                .AnyAsync()
-                .ConfigureAwait(false);
-            if (collisionWinner)
-            {
-                _logger.LogInformation(ex,
-                    "redb.Identity: bootstrap write collided with another replica (kind={Kind}); continuing with the winning key",
-                    keyKind);
-                return;
-            }
-            throw;
-        }
+        else
+            _logger.LogWarning(
+                "redb.Identity: no active {Kind} key was inside its validity window; minted kid={Kid} algorithm={Alg} and demoted {Demoted} lapsed key(s). Rotate before NotAfter to avoid this gap",
+                keyKind, kid, algorithm, lapsed.Count);
     }
 
     private static (string Algorithm, byte[] PemBytes) GenerateKey(string keyKind)

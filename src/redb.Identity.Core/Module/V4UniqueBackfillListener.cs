@@ -10,7 +10,7 @@ using redb.Route.Abstractions;
 namespace redb.Identity.Core.Module;
 
 /// <summary>
-/// V4-UNIQUE transition backfill (doc/v4/04, §3). Pre-V4 the unique keys of Identity schemes
+/// V4-UNIQUE transition backfill. Pre-V4 the unique keys of Identity schemes
 /// lived only in the <c>_objects.value_string</c> mirror while the Props property was a
 /// <c>[RedbIgnore]</c> phantom — so existing rows have NO <c>_values</c> value and therefore
 /// no <c>_unique</c> hash, and the new <c>GetByUniqueAsync</c> lookups cannot see them.
@@ -19,14 +19,14 @@ namespace redb.Identity.Core.Module;
 /// <para>
 /// Idempotent by construction, no completion flag: a repaired row drops out of the candidate
 /// set (Props value equals the mirror), so a re-run converges to a no-op. Candidates are rows
-/// with a non-NULL mirror; after teardown (doc/v4/04 §4) new rows stop carrying the mirror,
+/// with a non-NULL mirror; after teardown new rows stop carrying the mirror,
 /// so the set shrinks to legacy rows only and empties as they are re-saved or TTL-reaped.
 /// </para>
 ///
 /// <para>
 /// A duplicate discovered during backfill (possible for the schemes that never actually had
 /// an index — ClaimScope, FederatedIdentity, FederationProvider) surfaces as
-/// <see cref="RedbUniqueViolationException"/>: per owner decision R4(a) it is logged with both
+/// <see cref="RedbUniqueViolationException"/>: it is logged with both
 /// ids and the loser keeps a NULL key (outside the index) for manual review. Federated-link
 /// duplicates are logged as errors — two users holding one external identity is a potential
 /// account-takeover and must reach the operator.
@@ -39,7 +39,7 @@ namespace redb.Identity.Core.Module;
 internal sealed class V4UniqueBackfillListener : IRouteLifecycleListener
 {
     /// <summary>
-    /// Convergence flag (critical-review finding, doc/v4/00 §12): without it every boot
+    /// Convergence flag: without it every boot
     /// re-loads every candidate row of every scheme — all user-ext rows included — for ever.
     /// Once one boot has backfilled every scheme clean and dropped the retired indexes, this
     /// SystemFlag row short-circuits all later boots. Versioned name: bump the suffix if
@@ -129,7 +129,7 @@ internal sealed class V4UniqueBackfillListener : IRouteLifecycleListener
         clean &= await BackfillMirrorAsync<TokenProps>(redb, logger,
             p => p.ReferenceId, (p, v) => p.ReferenceId = v, ct).ConfigureAwait(false);
 
-        // F2 schemes (doc/v4/02): these two never actually had an index, so this is the
+        // F2 schemes: these two never actually had an index, so this is the
         // first time their keys become enforceable — duplicates are EXPECTED to be possible
         // here and every one is a finding for the operator (a duplicated federated link is
         // a potential account-takeover vector, see the class doc).
@@ -139,21 +139,21 @@ internal sealed class V4UniqueBackfillListener : IRouteLifecycleListener
             p => p.ProviderId is { Length: > 0 } pid ? pid : null,
             (p, v) => p.ProviderId = v ?? string.Empty, ct).ConfigureAwait(false);
 
-        // F3 key-mirror schemes (doc/v4/03): the key is the numeric _objects._key, copied
+        // F3 key-mirror schemes: the key is the numeric _objects._key, copied
         // into the [RedbUnique] UserId prop.
         clean &= await BackfillUserKeyAsync<MfaProps>(redb, logger,
             p => p.UserId, (p, v) => p.UserId = v, ct).ConfigureAwait(false);
         clean &= await BackfillUserKeyAsync<UserProps>(redb, logger,
             p => p.UserId, (p, v) => p.UserId = v, ct).ConfigureAwait(false);
 
-        // F3 ValueUnique schemes (doc/v4/03): the key is the root _name (SystemFlag) or its
-        // SHA-256 (IdempotencyRecord, owner decision R5(v)); Props are not touched.
+        // F3 ValueUnique schemes: the key is the root _name (SystemFlag) or its
+        // SHA-256 (IdempotencyRecord); Props are not touched.
         clean &= await BackfillValueUniqueAsync<IdentitySystemFlagProps>(redb, logger,
             name => name, ct).ConfigureAwait(false);
         clean &= await BackfillValueUniqueAsync<IdempotencyRecordProps>(redb, logger,
             Routes.Processors.IdempotencyKeyHash.Sha256Hex, ct).ConfigureAwait(false);
 
-        // ── Teardown (doc/v4/04 §3 step 5): drop the retired pre-V4 indexes — but only
+        // ── Teardown: drop the retired pre-V4 indexes — but only
         // after EVERY scheme backfilled without a scheme-level failure. A failed scheme
         // keeps the old indexes one more boot (idempotent retry) so its rows are never
         // left without either enforcement. Duplicate findings do NOT block the drop:
@@ -171,7 +171,7 @@ internal sealed class V4UniqueBackfillListener : IRouteLifecycleListener
                 flag.value_bool = true;
                 flag.value_datetime = DateTime.UtcNow;
                 flag.note = "V4-UNIQUE transition backfill converged; the listener now no-ops. "
-                          + "Delete this row to force a re-run (doc/v4/04 §3).";
+                          + "Delete this row to force a re-run.";
                 await redb.SaveAsync(flag).ConfigureAwait(false);
             }
             catch (RedbUniqueViolationException)
@@ -193,8 +193,8 @@ internal sealed class V4UniqueBackfillListener : IRouteLifecycleListener
         }
     }
 
-    /// <summary>The pre-V4 indexes replaced by core primitives (doc/v4/04 §2). Only
-    /// UX_users_email stays (owner decision R1). UX_route_idempotent_entry_name joined the
+    /// <summary>The pre-V4 indexes replaced by core primitives. Only
+    /// UX_users_email stays. UX_route_idempotent_entry_name joined the
     /// retired set on 2026-09-02, when Route's own fix (816a3d2a) shipped ValueUnique + the
     /// typed catch in RedbIdempotentRepository.</summary>
     private static readonly string[] RetiredIndexes =

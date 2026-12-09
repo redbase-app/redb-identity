@@ -196,7 +196,7 @@ public sealed class IdentityModuleHostTests
             "covered a connection nobody was writing on (no atomicity at all), and the stores' own " +
             "connection then deadlocked against the row locks the transaction held while the " +
             "transaction awaited them. That is why WithRedbTx had to be stripped from the token " +
-            "route; this assertion is what lets it come back. See doc/PERF_RULES.md rule 1.");
+            "route; this assertion is what lets it come back.");
     }
 
     [Fact]

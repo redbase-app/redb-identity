@@ -109,8 +109,6 @@ If you front the BFF with your own reverse proxy, preserve these headers:
   (nginx: `proxy_buffer_size` and `large_client_header_buffers`), or the sign-in answers 502 and signed-in
   requests answer 400.
 
-The full setup with an nginx example is in the image's `DOCKER.md`, section "Behind a reverse proxy".
-
 ---
 
 ## Troubleshooting

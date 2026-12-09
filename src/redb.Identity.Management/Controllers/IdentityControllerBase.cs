@@ -109,7 +109,7 @@ public abstract class IdentityControllerBase : RedbController
 
             // E2 — surface the Idempotency-Replayed marker to the HTTP response so callers can
             // tell when they were served from cache (debugging / metrics). Read from Out ?? In
-            // (Identity convention — see identity-response-body-convention.md).
+            // (Identity convention: business processors answer in In).
             var idemSrc = exchange.Out ?? exchange.In;
             if (idemSrc?.Headers.TryGetValue("Idempotency-Replayed", out var replayed) == true
                 && Exchange?.In is { } outHttp)
@@ -183,7 +183,7 @@ public abstract class IdentityControllerBase : RedbController
     {
         if (Exchange is null) return;
         // Identity pipeline convention: business processors write the response into
-        // exchange.In (see identity-response-body-convention.md). PipelineProcessor is
+        // exchange.In. PipelineProcessor is
         // Camel-compliant and never synthesises Out from In, so transport-meta headers
         // (redbHttp.ResponseCode, Location, ETag, Idempotency-Replayed, ...) may live on
         // either side. Reading from Out ?? In keeps the whitelist below universal.

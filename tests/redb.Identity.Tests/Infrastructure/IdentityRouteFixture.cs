@@ -83,7 +83,7 @@ public sealed class IdentityRouteFixture : IAsyncLifetime
                 options.SetTokenEndpointUris("/connect/token");
                 options.SetAuthorizationEndpointUris("/connect/authorize");
                 options.SetIntrospectionEndpointUris("/connect/introspect");
-                options.SetRevocationEndpointUris("/connect/revoke");
+                options.SetRevocationEndpointUris("/connect/revocation");
                 options.SetConfigurationEndpointUris("/.well-known/openid-configuration");
 
                 options.AllowClientCredentialsFlow();
