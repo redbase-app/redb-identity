@@ -114,6 +114,22 @@ public static class TestRedbSetup
         });
     }
 
+    /// <summary>
+    /// redb Pro on a SQLite file of the caller's own, whatever <c>REDB_PROVIDER</c> says: for a test that
+    /// changes the file itself (its schema version, for example) and must not touch the process-wide one.
+    /// </summary>
+    public static IServiceCollection AddRedbProSqliteFileForTests(this IServiceCollection services, string filePath) =>
+        services.AddRedbPro(options =>
+        {
+            options.UseSqlite(BuildSqliteConnectionString(filePath));
+            ApplyLicense(options);
+            options.Configure(c =>
+            {
+                c.PropsSaveStrategy = PropsSaveStrategy.ChangeTracking;
+                c.EnablePropsCache = false;
+            });
+        });
+
     private static void ApplyProvider(RedbOptionsBuilder options, string postgresConnString)
     {
         switch (SelectedProvider)

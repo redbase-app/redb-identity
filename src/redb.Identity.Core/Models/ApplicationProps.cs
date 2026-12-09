@@ -15,7 +15,7 @@ public class ApplicationProps
     /// Point lookup: <c>GetByUniqueAsync&lt;ApplicationProps&gt;(p =&gt; p.ClientId, id)</c>.
     /// V4-UNIQUE: replaced the <c>[RedbIgnore]</c> + <c>_objects.value_string</c> mirror
     /// (which SQL Server could not index); the mirror is no longer written — legacy rows
-    /// are repaired by the boot backfill (doc/v4/04 §3).
+    /// are repaired by the boot backfill.
     /// </summary>
     [RedbUnique]
     public string? ClientId { get; set; }

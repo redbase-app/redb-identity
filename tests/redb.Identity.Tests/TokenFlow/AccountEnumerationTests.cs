@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using redb.Core.Security;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,9 +22,9 @@ namespace redb.Identity.Tests.TokenFlow;
 /// C14 / SEC-A20: account-enumeration mitigation.
 /// Verifies that:
 ///  - login responses are byte-identical for "wrong username" vs "wrong password";
-///  - the LoginService performs a fake BCrypt verify on the user-not-found path so the
-///    wall-clock cost is in the same order of magnitude as the wrong-password path
-///    (defeats simple timing-side-channel enumeration).
+///  - a refused login costs the user provider's check alone: the provider pays one hash on every
+///    refusal branch (missing, disabled, wrong password), and the LoginService adds none of its own,
+///    so it neither tells the branches apart nor doubles the cost of a refusal.
 /// </summary>
 public class AccountEnumerationTests
 {
@@ -32,13 +32,17 @@ public class AccountEnumerationTests
     private const string KnownPassword = "Correct!Password123";
     private const long KnownUserId = 1001;
 
-    private static ServiceProvider BuildSp(IRedbUser? validatedUser)
+    private static ServiceProvider BuildSp(IRedbUser? validatedUser) => BuildSp(validatedUser, out _, hasher: null);
+
+    private static ServiceProvider BuildSp(IRedbUser? validatedUser, out IUserProvider userProvider, IPasswordHasher? hasher)
     {
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
+        if (hasher is not null)
+            services.AddSingleton(hasher);
 
         var redb = Substitute.For<IRedbService>();
-        var userProvider = Substitute.For<IUserProvider>();
+        userProvider = Substitute.For<IUserProvider>();
 
         // Mirror the production contract of ValidateUserAsync: returns null for both
         // (a) user not found and (b) user disabled — the consumer cannot tell them apart.
@@ -112,30 +116,42 @@ public class AccountEnumerationTests
     }
 
     [Fact]
-    public async Task UserNotFound_PerformsFakeHashVerify_ForTimingEquivalence()
+    public async Task Refused_login_costs_the_provider_check_alone()
     {
-        // Sanity check: the wrong-username path should take real time (≥10 ms) because
-        // a fake BCrypt verify runs on it. We're not asserting tight timing equivalence —
-        // that is too flaky in CI — only that the unknown-username path is no longer
-        // returning in <1 ms (which would be a clear timing oracle).
+        // Before: the LoginService ran a BCrypt verify of its own after every refusal, on top of
+        // the provider's. With the provider paying one hash on every refusal branch, that made a
+        // refused login cost two hashes. Counted, not timed.
+        var hasher = new CountingHasher();
         var validatedUser = MockUser(KnownUserId, KnownUsername);
-        await using var sp = BuildSp(validatedUser);
+        await using var sp = BuildSp(validatedUser, out var userProvider, hasher);
 
         var loginService = sp.GetRequiredService<LoginService>();
 
-        // Warm up JIT + BCrypt internals.
-        await loginService.AuthenticateAsync("warmup", "x");
+        var unknown = await loginService.AuthenticateAsync("nobody", KnownPassword);
+        var wrongPassword = await loginService.AuthenticateAsync(KnownUsername, "WrongPw");
 
-        var sw = Stopwatch.StartNew();
-        for (var i = 0; i < 5; i++)
+        unknown.Succeeded.Should().BeFalse();
+        wrongPassword.Succeeded.Should().BeFalse();
+        await userProvider.Received(1).ValidateUserAsync("nobody", KnownPassword);
+        await userProvider.Received(1).ValidateUserAsync(KnownUsername, "WrongPw");
+        hasher.Calls.Should().Be(0, "a refused login is checked by the user provider only");
+    }
+
+    private sealed class CountingHasher : IPasswordHasher
+    {
+        private int _calls;
+        public int Calls => _calls;
+
+        public string HashPassword(string password)
         {
-            await loginService.AuthenticateAsync($"nobody-{i}", KnownPassword);
+            Interlocked.Increment(ref _calls);
+            return "counted";
         }
-        sw.Stop();
 
-        var avgMs = sw.Elapsed.TotalMilliseconds / 5.0;
-        avgMs.Should().BeGreaterThan(10.0,
-            "the user-not-found path must perform a fake BCrypt verify so it does not " +
-            "return instantly and reveal account existence via timing");
+        public bool VerifyPassword(string password, string hashedPassword)
+        {
+            Interlocked.Increment(ref _calls);
+            return false;
+        }
     }
 }

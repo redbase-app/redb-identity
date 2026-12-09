@@ -211,6 +211,12 @@ public class RedbIdentityOptions
     /// </summary>
     public MintingKeySource? MintingKeySource { get; set; }
 
+    /// <summary>
+    /// Automatic rotation of the keys of the props signing-key store (<see cref="UsePropsSigningKeyStore"/>):
+    /// key lifetime, when a successor is minted and how far ahead it is published. Ignored without the store.
+    /// </summary>
+    public SigningKeyRotationOptions SigningKeyRotation { get; set; } = new();
+
     /// <summary>Access token lifetime. Default: 1 hour.</summary>
     public TimeSpan AccessTokenLifetime { get; set; } = TimeSpan.FromHours(1);
 

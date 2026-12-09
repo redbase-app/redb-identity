@@ -1,7 +1,7 @@
 # redb.Identity.Grpc
 
 A gRPC facade for redb.Identity: the **service-to-service** protocol surface (`Token`, `Introspect`,
-`Revoke`, `UserInfo`, `Discovery`, `Jwks`) and the **management** surface (40 admin operations across
+`Revoke`, `UserInfo`, `Discovery`, `Jwks`) and the **management** surface (41 admin operations across
 Users, Applications, Groups, Scopes and Tokens), each on its own port.
 
 It is a transport, not a second implementation. Every call is translated and handed to the same
@@ -29,7 +29,7 @@ HTTP  client ──▶ redb.Identity.Http ──direct-vm://identity-*──▶ 
 **Browser flows stay on HTTP** — `authorize`, login, consent, MFA pages, device verification. They need a
 browser, redirects and a cookie session; a gRPC channel has none of those. **DPoP stays on HTTP** too:
 RFC 9449 binds its proof to an HTTP method and URL, so a DPoP proof presented over gRPC would be
-unverifiable by construction. These are boundaries, not gaps — see `doc/gRPC/README.md`.
+unverifiable by construction. These are boundaries, not gaps.
 
 The **management surface** is here too, on a port of its own — see [below](#the-management-surface).
 Self-service (`/me`, account registration, password recovery, MFA enrolment) is not, and deliberately: it
@@ -203,13 +203,13 @@ unless carrying a `.proto` is genuinely inconvenient.
 
 ## The management surface
 
-The admin API, for tooling rather than for relying parties. Forty operations across five services, on
+The admin API, for tooling rather than for relying parties. Forty-one operations across five services, on
 `ManagementPort`, generated from
 [identity.management.v1.proto](../redb.Identity.Contracts/Protos/identity.management.v1.proto).
 
 | Service | Operations |
 |---|---|
-| `identity.management.v1.Users` | `List` `Search` `Get` `Create` `Update` `Delete` `ChangePassword` `AdminResetPassword` |
+| `identity.management.v1.Users` | `List` `Search` `Get` `Create` `Update` `Delete` `ChangePassword` `AdminResetPassword` `RemoveFederatedIdentity` |
 | `identity.management.v1.Applications` | `List` `Get` `Create` `Update` `RotateSecret` `Delete` |
 | `identity.management.v1.Groups` | `List` `Search` `Get` `Create` `CreateChild` `Update` `Delete` `Move` `Tree` `Path` `Children` `ListMembers` `AddMember` `UpdateMember` `RemoveMember` `UserGroups` `IsMember` |
 | `identity.management.v1.Scopes` | `List` `Get` `Create` `Update` `Delete` |
@@ -229,7 +229,7 @@ message ManagementRequest  { google.protobuf.Struct arguments = 1; }
 message ManagementResponse { google.protobuf.Value  result    = 1; }
 ```
 
-Argument names are the ones the REST route and query parameters use — `id`, `offset`, `count` — and an
+Argument names are the ones the REST route and query parameters use — `id`, `offset`, `count`, `providerId` — and an
 operation whose REST form takes a request body puts that body's fields in `arguments` directly.
 
 ```csharp
@@ -240,7 +240,7 @@ var page = await users.ListAsync(
     new Metadata { { "authorization", $"Bearer {token}" } });
 ```
 
-The payloads are `Struct` and not typed messages on purpose. Forty operations today and 142 on the whole
+The payloads are `Struct` and not typed messages on purpose. Forty-one operations today and 143 on the whole
 admin surface, over an API that still grows: typing every request and response would make each new field a
 contract change consumers must regenerate for. The **addresses** are the contract — named, stable, and
 generated into real client stubs — while the payload stays open. Raw JSON would have been the other way to
@@ -305,10 +305,5 @@ validation, not a replacement: an unlisted certificate is rejected even when its
 
 | Document | Contents |
 |---|---|
-| `doc/gRPC/README.md` | scope, boundaries, phase map |
-| `doc/gRPC/ARCHITECTURE.md` | why a facade and not a second implementation; the trust model of `direct-vm://` |
-| `doc/gRPC/ROADMAP.md` | phases and their order |
-| `doc/gRPC/CHECKLIST.md` | verifiable state of each phase |
-| `doc/gRPC/OPEN_QUESTIONS.md` | decisions taken and their reasoning |
 | `redb.Identity.Contracts/Protos/identity.v1.proto` | the published contract |
 | `GrpcIdentityInteropTests` | the interop check: an independent `@grpc/grpc-js` client in a container, generated from that contract |

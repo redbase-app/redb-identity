@@ -13,7 +13,7 @@ using Xunit;
 namespace redb.Identity.Tests.V4Unique;
 
 /// <summary>
-/// F2 of the V4-UNIQUE refactoring (doc/v4/02): the federation schemes get their FIRST real
+/// F2 of the V4-UNIQUE refactoring: the federation schemes get their FIRST real
 /// uniqueness — their XML docs used to promise a partial unique index that no code created.
 ///
 /// <para>

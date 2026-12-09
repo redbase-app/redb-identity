@@ -163,6 +163,52 @@ its own on `/app/keys` (`web`) or `/app/web-keys` (`full`). Upgrading a 4.3 cont
 `/root/.aspnet/DataProtection-Keys`: copy the ring out before removing the container, as described in
 [UPGRADING.md](UPGRADING.md#dataprotection-key-ring).
 
+### Signing keys
+
+With `Identity:UsePropsSigningKeyStore=true` (the images set it) the keys that sign tokens and encrypt codes and
+refresh tokens are kept in the database, one active key of each kind (`signing`, `encryption`) shared by every node.
+A key is valid for `KeyLifetime` (90 days). The server rotates it by itself:
+
+| `Identity:SigningKeyRotation:` | Default | Meaning |
+|---|---|---|
+| `Enabled` | `true` | Run the rotation job (leader-only, every `CheckInterval`). With `false` nothing is minted ahead; a key that reaches its end is still replaced at once. |
+| `KeyLifetime` | `90.00:00:00` | Validity of a new key. Keys already stored keep the end date they were minted with. |
+| `RotateBefore` | derived | How long before the active key's end its successor is minted. Unset: the longest token lifetime (refresh tokens included) + 5 minutes + `PublishAhead` + `CheckInterval`, about 14 days with the default lifetimes. |
+| `PublishAhead` | `02:00:00` | How long the successor is published in the JWKS and trusted by every node before it signs. |
+| `CheckInterval` | `01:00:00` | How often the job looks. |
+| `RecheckInterval` | `00:10:00` | How often each node compares the stored keys with the ones it uses, so a key minted on another node is known here within this time. |
+
+What an operator sees at a rotation:
+
+- the log line `redb.Identity: signing key rotation: next kid=k_... published now, used from <time>, valid until <time>;
+  current kid=k_... keeps signing until then and validates until <time>` (the same for `encryption`);
+- in `GET /api/v1/identity/signing-keys` the next key with `isActive: true`, `inJwks: true` and a `notBefore` in the
+  future, and the current key with `isActive: false` until its own `notAfter`;
+- from `notBefore` on, tokens carry the new `kid`; tokens of the old key keep validating until the old key ends.
+
+`KeyLifetime` not longer than `RotateBefore + PublishAhead` is refused at start: every key would be due the moment it
+is minted. An explicit `RotateBefore` shorter than the derived value is accepted, logged at start and reported by the
+health probe as Degraded with the warning `SigningKeyRotation.RotateBefore (...) is shorter than the ... the token
+lifetimes need`: tokens issued in the uncovered tail before a rotation stop validating when the old key ends, so those
+users sign in again.
+
+`POST /api/v1/identity/signing-keys/rotate` with `{"kind":"signing"}` or `{"kind":"encryption"}` rotates at once, for
+an emergency. The new key signs at once on the node that served the call; the other nodes take it within
+`RecheckInterval`. Until then they do not know it: a token signed, or a code or refresh token encrypted, with it fails
+on those nodes. Prefer the automatic rotation; after an explicit one on several nodes, expect up to `RecheckInterval`
+of such failures or restart the other nodes.
+
+If no active key of a kind is left inside its window (it reached its end without a rotation), the server mints one at
+once, at start and on a running node alike, once across the cluster. Tokens signed and codes or refresh tokens
+encrypted with the ended key stop working at that moment.
+
+Versions without automatic rotation (4.8.0 and earlier, and the 4.7 line): rotate both kinds before the keys reach
+90 days, `POST /api/v1/identity/signing-keys/rotate` with `{"kind":"signing"}`, then with `{"kind":"encryption"}`
+(scope `identity:signing-keys:write`), then restart the other nodes one by one; `GET /api/v1/identity/signing-keys`
+(scope `identity:signing-keys:read`) shows each key's `notAfter`. A version without the replacement of an ended key
+does not start once its keys have ended: set `IsActive` to false on the ended active rows of the
+`identity.signing_key` scheme and restart, and a new key of each kind is minted.
+
 Federation / LDAP / dynamic-registration / MFA-recovery secrets: see `context.sample.json`.
 
 ---

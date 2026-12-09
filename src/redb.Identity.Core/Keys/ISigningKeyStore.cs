@@ -35,8 +35,10 @@ public interface ISigningKeyStore
     Task<ImmutableArray<SigningKeyMaterial>> ListAllIncludingRetiredAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Generates an initial active key for the given kind if the store contains no active key.
-    /// Idempotent: once an active key of the requested kind exists, the call is a no-op.
+    /// Generates an active key for the given kind if the store holds no active key of that kind inside its
+    /// validity window: the first key of a new store, or a successor once the active key has lapsed. A lapsed
+    /// active key is demoted, as a rotation does. Idempotent: while an active in-window key of the requested
+    /// kind exists, the call is a no-op; nodes that call it at the same moment end with one new key.
     /// </summary>
     Task EnsureBootstrappedAsync(string keyKind, CancellationToken ct = default);
 

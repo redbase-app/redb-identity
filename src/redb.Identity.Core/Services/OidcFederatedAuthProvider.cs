@@ -104,7 +104,20 @@ public sealed class OidcFederatedAuthProvider : IFederatedAuthProvider
             displayName: claims.FindFirst("name")?.Value,
             email: claims.FindFirst("email")?.Value,
             givenName: claims.FindFirst("given_name")?.Value,
-            familyName: claims.FindFirst("family_name")?.Value);
+            familyName: claims.FindFirst("family_name")?.Value)
+            .WithEmailVerified(ReadEmailVerified(claims.FindFirst("email_verified")?.Value, _config.TrustEmailWithoutClaim));
+    }
+
+    /// <summary>
+    /// OIDC Core 5.1: <c>email_verified</c> is a JSON boolean; some IdPs send the string form. Both are
+    /// read case-insensitively. A missing claim gives <c>true</c> when <paramref name="trustWithoutClaim"/>
+    /// is set, else <c>null</c>; any value other than true counts as not verified.
+    /// </summary>
+    internal static bool? ReadEmailVerified(string? claimValue, bool trustWithoutClaim)
+    {
+        if (claimValue is null)
+            return trustWithoutClaim ? true : null;
+        return bool.TryParse(claimValue, out var verified) && verified;
     }
 
     private async Task<TokenResponse?> ExchangeCodeAsync(

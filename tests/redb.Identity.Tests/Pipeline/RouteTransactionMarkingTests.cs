@@ -137,7 +137,7 @@ public sealed class RouteTransactionMarkingTests
         // CreateScope() on itself — and that is now fixed (IdentityExchangeAccessor binds the child
         // scope's IRedbService to the exchange). The routes still listed here need the same
         // treatment: thread the exchange's IRedbService into those stores instead of letting them
-        // open a scope. That is doc/PERF_RULES.md rule 1, and it is the remaining cleanup.
+        // open a scope. That is the remaining cleanup.
         new object[] { IdentityEndpoints.RouteIds.Authorize },
         new object[] { IdentityEndpoints.RouteIds.Revoke },
         new object[] { IdentityEndpoints.RouteIds.Login },
@@ -179,7 +179,7 @@ public sealed class RouteTransactionMarkingTests
             "first one holds (~34 s on SQLite: 5 s busy_timeout × OnException retries). " +
             "Do NOT simply reinstate the wrap to make this assert pass: fix the root cause first, " +
             "the way Token was fixed — thread the exchange's IRedbService into those stores instead " +
-            "of letting them call CreateScope(). See doc/PERF_RULES.md rule 1.",
+            "of letting them call CreateScope().",
             routeId);
     }
 

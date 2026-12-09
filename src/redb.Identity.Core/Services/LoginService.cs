@@ -101,7 +101,9 @@ public sealed class LoginService
             _logger.LogDebug("User '{Username}' authenticated via external provider '{Provider}'",
                 username, provider.ProviderName);
 
-            return await ResolveExternalUser(provider.ProviderName, extResult, username)
+            return await ResolveExternalUserCore(
+                    provider.ProviderName, extResult, username, provider.AcceptedSyncProviderNames,
+                    emailTrusted: true, phoneTrusted: true)
                 .ConfigureAwait(false);
         }
 
@@ -124,14 +126,10 @@ public sealed class LoginService
 
         if (coreUser is null)
         {
-            // C14 / SEC-A20: timing-equivalence. ValidateUserAsync returns null for
-            // (a) user not found, (b) user disabled, (c) wrong password — but only the
-            // last path actually invokes the BCrypt verify (~100 ms). The first two paths
-            // return early, leaking via timing whether a username exists. Run a fake
-            // BCrypt verify so the wall-clock cost of all three negative branches is
-            // approximately equivalent. The fake hash is precomputed and the result is
-            // intentionally discarded.
-            try { _ = BCrypt.Net.BCrypt.Verify(password ?? "", FakeBcryptHash); } catch { }
+            // C14 / SEC-A20: timing equivalence is the user provider's job. ValidateUserAsync
+            // returns null for (a) user not found, (b) user disabled or without a password,
+            // (c) wrong password, and pays one hash of its configured hasher on every one of
+            // them. A hash here on top would make every refused login cost two.
 
             _securityLogger.LogWarning("Login denied: user '{Username}' — invalid credentials or not found", username);
             return LoginResult.Failed("Invalid credentials.");
@@ -157,19 +155,39 @@ public sealed class LoginService
             // Awaiting removes the detached writer altogether: the login answers only after the
             // rehash is on disk, so anything that changes the password afterwards writes last and
             // wins, by construction. The cost is one extra hash on the login path — capped to one
-            // attempt per user per process below, because until the upgrade actually converges
-            // (see the rehash method's remarks) every local login would pay it.
+            // attempt per user, and to none at all once a rewrite shows that it does not converge
+            // (see RehashState).
             //
             // Through the request-scoped service, not a fresh scope: the fresh scope existed only
             // because fire-and-forget outlived the request. Awaited, a second scope means a second
             // connection — and on SQLite that second writer promptly hits 'database is locked'
             // against the login's own connection. Same connection: no second writer, and inside a
             // transacted route the rehash simply joins the route's transaction.
-            if (RehashAttempted.TryAdd(coreUser.Id, 0))
+            //
+            // The write goes through the redb user provider, that is with the hasher of the redb host,
+            // which need not be this module's. When the hash that comes back still needs a rehash, the
+            // two differ and no rewrite will ever converge: the first such rewrite stops all further
+            // attempts of this hasher (see RehashState).
+            var state = RehashStates.GetValue(_passwordHasher, _ => new RehashState());
+            if (!state.NonConverging && state.Attempted.TryAdd(coreUser.Id, 0))
             {
-                await RehashPasswordIfUnchangedAsync(
+                var rewritten = await RehashPasswordIfUnchangedAsync(
                     _redb, coreUser.Id, password, coreUser.Password, _logger)
                     .ConfigureAwait(false);
+                if (rewritten)
+                {
+                    var written = await _redb.UserProvider.GetUserByIdAsync(coreUser.Id).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(written?.Password)
+                        && NeedsRehash(_passwordHasher, written.Password)
+                        && state.StopAttempts())
+                    {
+                        _logger.LogInformation(
+                            "Password rehash on login stopped: the redb host hashes passwords with another hasher " +
+                            "than Identity's, so a rewritten hash still needs a rehash (user id={UserId}). " +
+                            "Passwords stay as the redb host writes them.",
+                            coreUser.Id);
+                    }
+                }
             }
         }
 
@@ -217,14 +235,6 @@ public sealed class LoginService
     }
 
     /// <summary>
-    /// Pre-computed BCrypt hash of an arbitrary unguessable string used solely for
-    /// timing-equivalence (see C14 / SEC-A20). Cost factor 12 to mirror the production
-    /// hash work factor used by <see cref="redb.Core.Security.BcryptPasswordHasher"/>.
-    /// </summary>
-    private static readonly string FakeBcryptHash =
-        BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString("N"), workFactor: 12);
-
-    /// <summary>
     /// C12: ask the hasher whether the stored hash should be re-hashed after a successful
     /// verify. <see cref="IPasswordHasher"/> itself has no <c>NeedsRehash</c> contract, so
     /// we duck-type against the concrete hashers supplied by this module. Unknown
@@ -238,14 +248,32 @@ public sealed class LoginService
     };
 
     /// <summary>
-    /// Users whose rehash was already attempted in this process. The upgrade does not currently
-    /// converge — the write goes through the core provider's own hasher, and when that is BCrypt the
-    /// "upgraded" hash is BCrypt again, so <see cref="NeedsRehash"/> stays true forever. Without this
-    /// cap every local login would pay the extra awaited hash; with it, one per user per process.
-    /// The convergence itself (writing with this module's Argon2id) needs a way to hand the core a
-    /// ready-made hash, which is a redb.Core API question — reported, not worked around.
+    /// Rehash bookkeeping of one Identity hasher instance (one per Identity container, so one per
+    /// process in a deployment). The rewrite goes through the redb user provider, which hashes with
+    /// the hasher of the redb host. With the default host (BCrypt) and this module's default
+    /// (Argon2id) the "upgraded" hash is BCrypt again and <see cref="NeedsRehash"/> stays true: the
+    /// first rewrite that comes back still needing a rehash sets <see cref="NonConverging"/> and no
+    /// login of this hasher tries again. A host that registered Identity's hasher itself writes
+    /// Argon2id, the rewrite converges, and the upgrade keeps running, once per user.
+    /// <para>
+    /// Writing this module's hash directly (<c>IUserProvider.SetPasswordHashAsync</c>) is no way out:
+    /// the next login is checked by the host's hasher, which does not verify Argon2id.
+    /// </para>
     /// </summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> RehashAttempted = new();
+    private sealed class RehashState
+    {
+        private int _nonConverging;
+
+        /// <summary>Users whose rehash was already attempted with this hasher.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<long, byte> Attempted { get; } = new();
+
+        public bool NonConverging => Volatile.Read(ref _nonConverging) != 0;
+
+        /// <summary>Stops further attempts; true for the call that stopped them.</summary>
+        public bool StopAttempts() => Interlocked.Exchange(ref _nonConverging, 1) == 0;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IPasswordHasher, RehashState> RehashStates = new();
 
     /// <summary>
     /// C12 upgrade-on-login, second half. Runs on the caller's own <see cref="IRedbService"/> — it
@@ -295,20 +323,11 @@ public sealed class LoginService
     }
 
     /// <summary>
-    /// Find-or-create local _users + UserProps for an externally authenticated user.
-    /// On subsequent logins, updates profile from external source.
-    /// </summary>
-    private async Task<LoginResult> ResolveExternalUser(
-        string providerName, ExternalAuthResult ext, string username)
-    {
-        return await ResolveExternalUserCore(providerName, ext, username).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Resolves a federated user by reverse lookup on the <c>[RedbUnique]</c> LinkKey (one index probe).
     /// Used by the federation callback flow where there is no username/password — only
     /// an <see cref="ExternalAuthResult"/> from the external IdP.
-    /// On first login: auto-provisions a local user (login = email ?? sub).
+    /// On first login: auto-provisions a local user (login = verified email ?? sub; an e-mail the
+    /// provider does not vouch for, <see cref="ExternalAuthResult.EmailVerified"/> not true, is not used).
     /// On subsequent logins: syncs profile from external source.
     /// </summary>
     public async Task<LoginResult> ResolveFederatedUserAsync(
@@ -316,6 +335,14 @@ public sealed class LoginService
     {
         if (ext is null || !ext.Succeeded || string.IsNullOrEmpty(ext.ExternalId))
             return LoginResult.Failed("Invalid external authentication result.");
+
+        // The provider's e-mail is the login, the account e-mail and the conflict key only when the
+        // provider vouches for it (EmailVerified == true). Otherwise it stays only on the link record.
+        var emailTrusted = ext.EmailVerified == true;
+        var trustedEmail = emailTrusted ? ext.Email : null;
+        // The phone is stored either way (it is neither a login nor a conflict key) but is marked
+        // verified only when the provider vouches for it.
+        var phoneTrusted = ext.PhoneNumberVerified == true;
 
         // H8/V4-UNIQUE: per-link reverse lookup via the [RedbUnique] LinkKey — one probe of
         // the unique index. O(1) — supports many federated identities per user.
@@ -344,7 +371,8 @@ public sealed class LoginService
             }
 
             // Authoritative profile sync
-            await SyncCoreProfile(coreUser, ext).ConfigureAwait(false);
+            var phoneChanged = ext.Phone is not null && ext.Phone != coreUser.Phone;
+            await SyncCoreProfile(coreUser, ext, emailTrusted).ConfigureAwait(false);
 
             var oidcObj = await _redb.Query<UserProps>()
                 .WhereRedb(o => o.Key == coreUser.Id)
@@ -353,7 +381,7 @@ public sealed class LoginService
 
             if (oidcObj is not null)
             {
-                await SyncOidcProps(oidcObj, providerName, ext, coreUser.Login ?? ext.Email ?? ext.ExternalId)
+                await SyncOidcProps(oidcObj, providerName, ext, emailTrusted, phoneTrusted, phoneChanged)
                     .ConfigureAwait(false);
             }
 
@@ -379,32 +407,63 @@ public sealed class LoginService
         // forbids '@' in login so the probe was effectively dead code. `GetUserByEmailAsync`
         // (added to redb.Core in this batch) does a proper case-insensitive lookup on
         // `_users._email`, so the conflict path now fires for genuine email overlap.
-        if (!string.IsNullOrEmpty(ext.Email))
+        // An unverified e-mail never leads here: linking must not be offered on an address nobody proved.
+        if (!string.IsNullOrEmpty(trustedEmail))
         {
-            var existingByEmail = await _redb.UserProvider.GetUserByEmailAsync(ext.Email)
+            var existingByEmail = await _redb.UserProvider.GetUserByEmailAsync(trustedEmail)
                 .ConfigureAwait(false);
             if (existingByEmail is not null)
             {
                 _securityLogger.LogWarning(
                     "Federated email conflict: provider={Provider} sub={Sub} email={Email} matches existing local user id={UserId}",
-                    providerName, ext.ExternalId, ext.Email, existingByEmail.Id);
-                return LoginResult.EmailConflict(ext.Email, providerName, ext.ExternalId);
+                    providerName, ext.ExternalId, trustedEmail, existingByEmail.Id);
+                return LoginResult.EmailConflict(trustedEmail, providerName, ext.ExternalId);
             }
         }
 
-        // New user — auto-provision
-        var username = ext.Email ?? ext.ExternalId;
-        return await ResolveExternalUserCore(providerName, ext, username).ConfigureAwait(false);
+        // No link: provision a new user, or use an existing one only when it is this identity's own.
+        var username = trustedEmail ?? ext.ExternalId;
+        return await ResolveExternalUserCore(providerName, ext, username, Array.Empty<string>(), emailTrusted, phoneTrusted)
+            .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Find-or-create local _users + UserProps for an externally authenticated user.
+    /// An existing user with the same login is used only when it is proven to be this external
+    /// identity's own account (<see cref="IsOwnAccountAsync"/>); any other login match is refused
+    /// without touching that account.
+    /// </summary>
     private async Task<LoginResult> ResolveExternalUserCore(
-        string providerName, ExternalAuthResult ext, string username)
+        string providerName, ExternalAuthResult ext, string username,
+        IReadOnlyCollection<string> acceptedSyncProviderNames, bool emailTrusted, bool phoneTrusted)
     {
+        // Password providers vouch for their e-mail and phone (emailTrusted/phoneTrusted: true); a federation
+        // sign-in only when the provider says they are verified. An untrusted e-mail goes to neither _users nor
+        // EmailVerified; it stays on the link record. An untrusted phone is stored but not marked verified.
+        var email = emailTrusted ? ext.Email : null;
+
         // Try to find existing user by login (unique in _users)
         var coreUser = await _redb.UserProvider.GetUserByLoginAsync(username)
             .ConfigureAwait(false);
+        RedbObject<UserProps>? oidcObj = null;
 
-        if (coreUser is null)
+        if (coreUser is not null)
+        {
+            oidcObj = await _redb.Query<UserProps>()
+                .WhereRedb(o => o.Key == coreUser.Id)
+                .FirstOrDefaultAsync()
+                .ConfigureAwait(false);
+
+            if (!await IsOwnAccountAsync(coreUser.Id, oidcObj, providerName, ext.ExternalId, acceptedSyncProviderNames)
+                    .ConfigureAwait(false))
+            {
+                _securityLogger.LogWarning(
+                    "External sign-in refused: provider={Provider} sub={Sub} has the login of user id={UserId}, which is not that external identity's account",
+                    providerName, ext.ExternalId, coreUser.Id);
+                return LoginResult.ExternalAccountRefused(providerName, ext.ExternalId ?? string.Empty, coreUser.Id);
+            }
+        }
+        else
         {
             // First login ever — create local user with random password (external-only)
             coreUser = await _redb.UserProvider.CreateUserAsync(new CreateUserRequest
@@ -412,7 +471,7 @@ public sealed class LoginService
                 Login = username,
                 Password = Guid.NewGuid().ToString("N") + "Aa1!", // satisfies any complexity rules
                 Name = ext.DisplayName ?? username,
-                Email = ext.Email,
+                Email = email,
                 Phone = ext.Phone,
                 Enabled = true,
                 CodeString = providerName // quick marker on _users level
@@ -437,12 +496,13 @@ public sealed class LoginService
             updateReq.Name = ext.DisplayName;
             needsUpdate = true;
         }
-        if (ext.Email is not null && ext.Email != coreUser.Email)
+        if (email is not null && email != coreUser.Email)
         {
-            updateReq.Email = ext.Email;
+            updateReq.Email = email;
             needsUpdate = true;
         }
-        if (ext.Phone is not null && ext.Phone != coreUser.Phone)
+        var phoneChanged = ext.Phone is not null && ext.Phone != coreUser.Phone;
+        if (phoneChanged)
         {
             updateReq.Phone = ext.Phone;
             needsUpdate = true;
@@ -455,11 +515,6 @@ public sealed class LoginService
         }
 
         // Upsert UserProps with external linking + profile sync
-        var oidcObj = await _redb.Query<UserProps>()
-            .WhereRedb(o => o.Key == coreUser.Id)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
-
         if (oidcObj is null)
         {
             oidcObj = new RedbObject<UserProps>(new UserProps { UserId = coreUser.Id });
@@ -481,8 +536,8 @@ public sealed class LoginService
 
         if (ext.GivenName is not null) oidcObj.Props.GivenName = ext.GivenName;
         if (ext.FamilyName is not null) oidcObj.Props.FamilyName = ext.FamilyName;
-        if (ext.Email is not null) oidcObj.Props.EmailVerified = true;
-        if (ext.Phone is not null) oidcObj.Props.PhoneNumberVerified = true;
+        if (email is not null) oidcObj.Props.EmailVerified = true;
+        SetPhoneNumberVerified(oidcObj.Props, ext, phoneTrusted, phoneChanged);
 
         // Merge additional claims from external provider
         if (ext.AdditionalClaims is { Count: > 0 })
@@ -501,8 +556,49 @@ public sealed class LoginService
         return LoginResult.Success(coreUser, oidcObj);
     }
 
-    private async Task SyncCoreProfile(IRedbUser coreUser, ExternalAuthResult ext)
+    /// <summary>
+    /// Whether the local account <paramref name="userId"/> is proven to belong to the external
+    /// identity (<paramref name="providerName"/>, <paramref name="externalId"/>): a link record for
+    /// that identity points at it, or the account stores that external id under the provider's name
+    /// or under one of <paramref name="acceptedSyncProviderNames"/> (accounts Identity created before
+    /// link records existed, accounts created by a directory sync). A link record that points at
+    /// another account settles it as not this one. <c>_users._code_string</c> proves nothing: other
+    /// products write that column too.
+    /// </summary>
+    private async Task<bool> IsOwnAccountAsync(
+        long userId, RedbObject<UserProps>? oidcObj, string providerName, string? externalId,
+        IReadOnlyCollection<string> acceptedSyncProviderNames)
     {
+        if (string.IsNullOrEmpty(externalId))
+            return false;
+
+        var link = await FindLinkAsync(FederatedIdentityProps.MakeLinkKey(providerName, externalId))
+            .ConfigureAwait(false);
+        if (link is not null)
+            return link.key == userId;
+
+        var stored = oidcObj?.Props.ExternalIdentities;
+        if (stored is null)
+            return false;
+
+        if (StoresSub(stored, providerName, externalId))
+            return true;
+
+        foreach (var syncName in acceptedSyncProviderNames)
+        {
+            if (StoresSub(stored, syncName, externalId))
+                return true;
+        }
+        return false;
+
+        static bool StoresSub(Dictionary<string, ExternalIdentity> stored, string name, string sub) =>
+            stored.TryGetValue(name, out var identity)
+            && string.Equals(identity?.Sub, sub, StringComparison.Ordinal);
+    }
+
+    private async Task SyncCoreProfile(IRedbUser coreUser, ExternalAuthResult ext, bool emailTrusted)
+    {
+        var email = emailTrusted ? ext.Email : null;
         var needsUpdate = false;
         var updateReq = new UpdateUserRequest();
 
@@ -511,9 +607,9 @@ public sealed class LoginService
             updateReq.Name = ext.DisplayName;
             needsUpdate = true;
         }
-        if (ext.Email is not null && ext.Email != coreUser.Email)
+        if (email is not null && email != coreUser.Email)
         {
-            updateReq.Email = ext.Email;
+            updateReq.Email = email;
             needsUpdate = true;
         }
         if (ext.Phone is not null && ext.Phone != coreUser.Phone)
@@ -526,8 +622,20 @@ public sealed class LoginService
             await _redb.UserProvider.UpdateUserAsync(coreUser, updateReq).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Marks the phone verified when the provider vouches for it; a new number nobody vouched for clears
+    /// the mark, the same number keeps it.
+    /// </summary>
+    private static void SetPhoneNumberVerified(UserProps props, ExternalAuthResult ext, bool phoneTrusted, bool phoneChanged)
+    {
+        if (ext.Phone is null) return;
+        if (phoneTrusted) props.PhoneNumberVerified = true;
+        else if (phoneChanged) props.PhoneNumberVerified = false;
+    }
+
     private async Task SyncOidcProps(
-        RedbObject<UserProps> oidcObj, string providerName, ExternalAuthResult ext, string username)
+        RedbObject<UserProps> oidcObj, string providerName, ExternalAuthResult ext, bool emailTrusted,
+        bool phoneTrusted, bool phoneChanged)
     {
         oidcObj.Props.ExternalIdentities ??= new Dictionary<string, ExternalIdentity>();
         oidcObj.Props.ExternalIdentities[providerName] = new ExternalIdentity
@@ -539,8 +647,8 @@ public sealed class LoginService
 
         if (ext.GivenName is not null) oidcObj.Props.GivenName = ext.GivenName;
         if (ext.FamilyName is not null) oidcObj.Props.FamilyName = ext.FamilyName;
-        if (ext.Email is not null) oidcObj.Props.EmailVerified = true;
-        if (ext.Phone is not null) oidcObj.Props.PhoneNumberVerified = true;
+        if (emailTrusted && ext.Email is not null) oidcObj.Props.EmailVerified = true;
+        SetPhoneNumberVerified(oidcObj.Props, ext, phoneTrusted, phoneChanged);
 
         if (ext.AdditionalClaims is { Count: > 0 })
         {
@@ -629,7 +737,7 @@ public sealed class LoginService
     /// The fallback matters: a legacy row the backfill has not repaired yet MUST still
     /// resolve — a miss on the login path would auto-provision a SECOND local user for an
     /// already-linked external identity. A row found through the fallback is repaired in
-    /// place. The fallback goes away at teardown (doc/v4/04).
+    /// place. The fallback goes away at teardown.
     /// </summary>
     private async Task<RedbObject<FederatedIdentityProps>?> FindLinkAsync(string linkKey)
     {
@@ -802,13 +910,23 @@ public sealed class LoginResult
     /// </summary>
     public bool IsEmailConflict { get; private init; }
 
+    /// <summary>
+    /// Set when an external sign-in found a local user with the login it would get, and that
+    /// user is not proven to be this external identity's account. Nothing was signed in and the
+    /// user was not changed. Callers answer with their usual invalid-credentials error.
+    /// </summary>
+    public bool IsExternalAccountRefused { get; private init; }
+
+    /// <summary>The local user that <see cref="IsExternalAccountRefused"/> refused to use (for audit only).</summary>
+    public long? ConflictUserId { get; private init; }
+
     /// <summary>H8 (gap (c)): conflicting email reported by the external IdP.</summary>
     public string? ConflictEmail { get; private init; }
 
-    /// <summary>H8 (gap (c)): provider id that initiated the conflicting callback.</summary>
+    /// <summary>Provider id of the conflicting callback (email conflict) or of the refused sign-in.</summary>
     public string? ConflictProviderId { get; private init; }
 
-    /// <summary>H8 (gap (c)): external subject from the IdP for the pending link.</summary>
+    /// <summary>External subject of the conflicting callback (email conflict) or of the refused sign-in.</summary>
     public string? ConflictExternalSub { get; private init; }
 
     public static LoginResult Success(IRedbUser user, RedbObject<UserProps>? oidcObj) => new()
@@ -868,5 +986,19 @@ public sealed class LoginResult
         ConflictProviderId = providerId,
         ConflictExternalSub = externalSub,
         ErrorMessage = "Federated email already registered locally."
+    };
+
+    /// <summary>
+    /// An external sign-in met a local user with its login that is not its own account; see
+    /// <see cref="IsExternalAccountRefused"/>. The message is the neutral one of a wrong password.
+    /// </summary>
+    public static LoginResult ExternalAccountRefused(string providerId, string externalSub, long userId) => new()
+    {
+        Succeeded = false,
+        IsExternalAccountRefused = true,
+        ConflictProviderId = providerId,
+        ConflictExternalSub = externalSub,
+        ConflictUserId = userId,
+        ErrorMessage = "Invalid credentials."
     };
 }

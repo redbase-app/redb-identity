@@ -78,7 +78,7 @@ Write-Host "  access_token  : $($tok.access_token.Substring(0,32))…"
 Write-Host "  refresh_token : $($tok.refresh_token.Substring(0,32))…"
 
 # 4) Timing-equivalence: wrong password → invalid_grant. Should take ~same time as (3)
-#    (SEC-A20: server runs a fake BCrypt.Verify on miss to defeat user enumeration).
+#    (SEC-A20: the user check pays one password hash on every refusal, so a miss is not faster).
 Measure-Step "4. ROPC wrong password (expect access_denied; constant-time)" {
     try {
         Invoke-RestMethod -Method Post "$BASE/connect/token" `
@@ -102,7 +102,7 @@ Measure-Step "4. ROPC wrong password (expect access_denied; constant-time)" {
 } | Out-Null
 
 # 5) Timing-equivalence: unknown user → also access_denied, ~same time
-#    (no shortcut on user-miss — same fake BCrypt path).
+#    (no shortcut on user-miss — the same one hash as a wrong password).
 Measure-Step "5. ROPC unknown user (expect access_denied; constant-time)" {
     try {
         Invoke-RestMethod -Method Post "$BASE/connect/token" `

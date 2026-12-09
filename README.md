@@ -1,7 +1,7 @@
 # redb.Identity
 
 > **A transport-agnostic OAuth 2.1 / OpenID Connect server for the redb ecosystem.**
-> Built on [OpenIddict](https://documentation.openiddict.com/) and [redb.Route](https://github.com/redbase-app/redb-route). Every endpoint is a `direct-vm://` route — call it over HTTP, gRPC, RabbitMQ, SignalR, or **straight from another in-process module with zero network overhead**. Ships as `.tpkg` packages for [redb.Tsak](https://github.com/redbase-app/redb-tsak). REDB-backed, cluster-ready, standards-compliant.
+> Built on [OpenIddict](https://documentation.openiddict.com/) and [redb.Route](https://github.com/redbase-app/redb-route). Every endpoint is a `direct-vm://` route — call it over HTTP, gRPC, WS-Trust (SOAP), or **straight from another in-process module with zero network overhead**. Ships as `.tpkg` packages for [redb.Tsak](https://github.com/redbase-app/redb-tsak). REDB-backed, cluster-ready, standards-compliant.
 
 Documentation and articles: <https://redbase.app>
 
@@ -45,7 +45,7 @@ Further documents: [DEPLOYMENT.md](DEPLOYMENT.md) (images, archives, ports, secr
 |---|---|
 | A full OIDC / OAuth 2.1 server without ASP.NET coupling | A `direct-vm://`-only core: `token`, `authorize`, `userinfo`, `introspect`, `revoke`, `jwks`, `.well-known/openid-configuration`, PAR, JAR (signed request objects), Device Code, Dynamic Registration. |
 | To call Identity from another in-process module **with no HTTP** | `To("direct-vm://identity-token")` from your own `RouteBuilder`. Zero serialization, zero loopback, zero TLS handshake, same exchange. |
-| HTTP / gRPC / RabbitMQ / SignalR endpoints | Drop in the matching facade `.tpkg`. Each facade is a thin transport bridge — no business logic. |
+| HTTP / gRPC / WS-Trust endpoints | Drop in the matching facade `.tpkg` (`redb.Identity.Http`, `.Grpc`, `.Soap`). Each facade is a thin transport bridge — no business logic. Message-bus facades are planned, see the [Roadmap](#roadmap-excerpt). |
 | A drop-in user / group / scope / client / consent / audit / session store | Built-in storage via [redb.Core](https://github.com/redbase-app/redb) typed `*Props` objects. Code-first schemes, no migrations. |
 | Multi-instance / cluster deployment | DataProtection key-ring + signing keys shared through redb object store. Cleanup timers run leader-only via `.Cluster(true)`. |
 | Modern MFA | TOTP (RFC 6238) + SMS/Email OTP + WebAuthn (FIDO2) + Recovery codes. E-mail codes go out through the SMTP channel (`Smtp.Enabled`) or the host's own e-mail channel; SMS OTP needs a delivery channel registered by the host, and none ships. |
@@ -303,7 +303,7 @@ redb.Identity is the missing fourth option: **the IS engine is just a set of `di
 |---|---|---|---|
 | Call `token` from another in-process module | Loopback HTTP | **`To("direct-vm://identity-token")`** — same exchange, zero copy | Network hop |
 | Add a new transport (gRPC, MQ, SignalR) | Rewrite endpoints as gRPC services / consumers | Add a facade `.tpkg`, point it at `direct-vm://` | Vendor adapter (if it exists) |
-| Replace HTTP with RabbitMQ entirely | Major refactor | **Drop the HTTP facade. Keep Core.** | Not possible |
+| Replace HTTP with gRPC entirely | Major refactor | **Drop the HTTP facade. Keep Core.** | Not possible |
 | Storage | Custom EF Core schema + migrations | redb `RedbObject<TProps>` — code-first, no migrations | Vendor schema, vendor migrations |
 | Multi-replica key sharing | DIY DataProtection persistence + JWKS rotation | Built-in: redb-backed key-ring + signing key store | Built-in (vendor-specific) |
 | Embeddable in a Tsak worker | No | **Yes — as one or two `.tpkg` packages** | No |
@@ -430,7 +430,7 @@ Adding a new transport never touches Core. **There is no business logic in the f
 
 ### 3. Standards-bound flows that need a browser still get one — only those
 
-The only OAuth interaction that fundamentally requires a browser is the **authorization-code redirect** (and its sibling, the device-code verification URL). Every other endpoint — `token`, `refresh_token`, `introspect`, `revoke`, `userinfo`, `device_code` request, management API, MFA verify, SCIM — is transport-neutral and works perfectly over gRPC, AMQP, MQ, or a direct call.
+The only OAuth interaction that fundamentally requires a browser is the **authorization-code redirect** (and its sibling, the device-code verification URL). Every other endpoint — `token`, `refresh_token`, `introspect`, `revoke`, `userinfo`, `device_code` request, management API, MFA verify, SCIM — is transport-neutral: it works over gRPC or a direct call today, and a message-bus facade (planned, see the [Roadmap](#roadmap-excerpt)) would need no change in Core.
 
 | Flow / endpoint | Needs HTTP + browser | Works on any transport |
 |---|---|---|
@@ -564,7 +564,7 @@ This is what makes the `.tpkg` story honest: the two packages are independently 
                   { access_token, refresh_token, expires_in, ... }
 ```
 
-The same `TokenEndpointProcessor` runs whether the call came in over HTTP, gRPC, RabbitMQ, or a direct-vm call from the next module. **One pipeline, one set of tests, one audit trail.**
+The same `TokenEndpointProcessor` runs whether the call came in over HTTP, gRPC, or a direct-vm call from the next module. **One pipeline, one set of tests, one audit trail.**
 
 ---
 
@@ -646,7 +646,7 @@ Wired in [HttpFacadeRouteBuilder.cs](src/redb.Identity.Http/HttpFacadeRouteBuild
 | Path | Method | Purpose | Source |
 |---|---|---|---|
 | `/applications` (+ `/{id}/rotate-secret`) | GET/POST/PUT/DELETE | OAuth client CRUD + secret rotation | [ApplicationsController.cs](src/redb.Identity.Management/Controllers/ApplicationsController.cs) |
-| `/users` (+ `/search`, `/{id}/change-password`) | GET/POST/PUT/DELETE | User management | [UsersController.cs](src/redb.Identity.Management/Controllers/UsersController.cs) |
+| `/users` (+ `/search`, `/{id}/change-password`, `/{id}/admin-reset-password`, `/{id}/federated-identities/{providerId}`) | GET/POST/PUT/DELETE | User management; `DELETE /{id}/federated-identities/{providerId}` removes the user's links to that provider (audited as `FederatedIdentityUnlinked`) | [UsersController.cs](src/redb.Identity.Management/Controllers/UsersController.cs) |
 | `/groups` (+ `/{id}/children`, `/members`, `/move`) | GET/POST/PUT/DELETE | Hierarchical groups & membership | [GroupsController.cs](src/redb.Identity.Management/Controllers/GroupsController.cs) |
 | `/scopes` | GET/POST/PUT/DELETE | OAuth scope catalogue | [ScopesController.cs](src/redb.Identity.Management/Controllers/ScopesController.cs) |
 | `/claim-mappers` | GET/POST/PUT/DELETE | Declarative claim mapping rules | [ClaimMappersController.cs](src/redb.Identity.Management/Controllers/ClaimMappersController.cs) |
@@ -656,7 +656,7 @@ Wired in [HttpFacadeRouteBuilder.cs](src/redb.Identity.Http/HttpFacadeRouteBuild
 | `/consents` | GET/DELETE | User-consent admin | [ConsentsController.cs](src/redb.Identity.Management/Controllers/ConsentsController.cs) |
 | `/sessions` | GET/POST/DELETE | Admin session control | [SessionsController.cs](src/redb.Identity.Management/Controllers/SessionsController.cs) |
 | `/mfa` | GET/POST/DELETE | Admin MFA lifecycle | [MfaController.cs](src/redb.Identity.Management/Controllers/MfaController.cs) |
-| `/federation-providers` | GET/POST/PUT/DELETE | External IdP CRUD (redb-stored) | [FederationProvidersController.cs](src/redb.Identity.Management/Controllers/FederationProvidersController.cs) |
+| `/federation-providers` | GET/POST/PUT/DELETE | External IdP catalogue (redb-stored). Sign-in, discovery and the login page use only the providers of the configuration (`Identity:FederationProviders`); a stored provider is not offered for sign-in | [FederationProvidersController.cs](src/redb.Identity.Management/Controllers/FederationProvidersController.cs) |
 | `/revoked-sids` | GET/POST | Backchannel revoked-SIDs delta feed | [RevokedSidsController.cs](src/redb.Identity.Management/Controllers/RevokedSidsController.cs) |
 
 ### Self-service (`/me/*`) — requires Bearer + `identity:account` scope
@@ -715,7 +715,7 @@ an HTTP method and URL. Management operations are not on this transport yet.
 
 ## Standards compliance
 
-RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) — every spec below is wired in code, not aspirational. Section references and §-citations live next to the matching assertions. **42 RFCs are cited by number in `src/`, 46 counting `tests/`**; the tables below are exhaustive.
+RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) — every spec below is wired in code, not aspirational. Section references and §-citations live next to the matching assertions. **44 RFCs are cited by number in `src/`, 48 counting `tests/`**; the tables below are exhaustive.
 
 ### OAuth 2.x core
 
@@ -723,7 +723,7 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 |---|---|---|
 | **6749** | OAuth 2.0 Authorization Framework | Authorization Code, Client Credentials, Refresh Token, Resource Owner Password Credentials (§4.3, opt-in). RFC 6749 §5.2 error mapping (`invalid_request`/`invalid_grant`/`unsupported_grant_type` → correct HTTP status), §10.5 single-use authorization code (atomic consume), §10.12-style one-time `jti` enforcement. |
 | **6750** | Bearer Token Usage | `Authorization: Bearer …`. Query-parameter transport (§2.3) explicitly rejected by management API. |
-| **7009** | Token Revocation | Always 200 (§2.1), idempotent re-revocation, refresh-token rotation. |
+| **7009** | Token Revocation | Always 200 (§2.2), idempotent re-revocation, refresh-token rotation. |
 | **7591** | Dynamic Client Registration | `POST /connect/register`, optional initial access token (§1.2). |
 | **7592** | DCR Management Protocol | `GET/PUT/DELETE /connect/register/{client_id}` with `registration_access_token`. |
 | **7521 / 7523** | Assertion Framework + JWT Bearer client authentication | `private_key_jwt` — DCR accepts `token_endpoint_auth_method=private_key_jwt` with inline `jwks` or a `jwks_uri` (see "Client keys at `jwks_uri`" below); `/connect/token` + `/connect/introspect` authenticate via an RS256-signed client assertion (RFC 7521 §4.2 / RFC 7523 §2.2); advertised in discovery `token_endpoint_auth_methods_supported`. Assertions follow draft-ietf-oauth-rfc7523bis: `typ` header `client-authentication+jwt` and the issuer as `aud`, for every endpoint ([UPGRADING.md](UPGRADING.md#client-assertions-private_key_jwt-client_secret_jwt)). Tampered signature → 401 `invalid_client`. Pinned by `demo_private_key_jwt`. |
@@ -735,7 +735,7 @@ RFC compliance is verified by integration tests (`tests/redb.Identity.Tests/`) �
 | **8693** | Token Exchange (opt-in) | `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` on OpenIddict's built-in grant, switched on by `EnableTokenExchange`; delegation + impersonation. Subject and actor tokens are access tokens; a token bound to a presenter can be exchanged only by that client, and a token of a disabled or deleted user is refused with `invalid_grant`. |
 | **8707** | Resource Indicators | `resource` on `/connect/authorize`, `/connect/par` and token exchange: an absolute URI listed in a scope's `Resources`, with the client's `rsrc:<resource>` permission, otherwise `invalid_target` ([UPGRADING.md](UPGRADING.md#resource-parameter)). The access-token `aud` is composed from the same model (see RFC 9068). |
 | **9068** | JWT Profile for OAuth 2.0 Access Tokens | `typ: at+jwt` header (OpenIddict's default for access tokens; id_tokens stay `JWT`, internal tokens carry private `oi_*+jwt` types, so token-type confusion is structurally impossible). Required claims `iss`/`exp`/`aud`/`sub`/`client_id`/`iat`/`jti` plus `auth_time`/`acr`/`amr`, `scope`, and `roles`/`groups` under the §2.2.3 SCIM names. `aud` (§2.2/§3) is composed by `AttachAccessTokenResources`: Resources of the granted scopes ∪ the application's `AccessTokenAudiences`, the OP's own audience for `identity:*` scopes, `{issuer}/resources` (or `DefaultAccessTokenAudience`) as the default resource indicator, plus the requesting `client_id` (so the issuing client may introspect its own token — OpenIddict admits only audience members to introspection). The local validation stack behind the management API verifies `aud` (§4) — a token minted for another API is refused with 401. Pinned by `FullStackAccessTokenAudienceTests`. Note: with the default access-token encryption on, external resource servers see a JWE — set `DisableAccessTokenEncryption` for third-party RFC 9068 validation. |
-| **9101** | JAR — JWT-Secured Authorization Request | `/connect/authorize` accepts a signed `request` object, resolves the client's keys, verifies the signature and takes the parameters from inside the JWT with §6.1 precedence (inner values win; outer values not repeated inside are dropped). `ValidateRequestObjectHandler` **replaces** OpenIddict's built-in `ValidateRequestParameter` / `ValidateRequestUriParameter`, which reject both unconditionally. Opt-in via `Features.EnableJar` (default `false` → `request_not_supported`, byte-identical to releases before the flag existed); `request_uri` fetching is a second switch (`Jar.EnableRequestUri`) behind `OutboundUrlGuard`, and an address is fetched only when it equals one of the client's registered `request_uris` (exact match, fragment included; `Jar.RequireRequestUriRegistration`, default `true`, published as `require_request_uri_registration`), while PAR-issued `urn:ietf:params:oauth:request_uri:` values stay with OpenIddict. Unsigned `alg:none` objects are refused with the flag on or off. Discovery advertises `request_parameter_supported` / `request_uri_parameter_supported` / `request_object_signing_alg_values_supported` only while the flag is on — the server never announces a mode it will not serve. Signing-algorithm mismatch against the client's registered hint is `LogOnly` or `Enforce`. Pinned by `ValidateRequestObjectHandlerTests`. |
+| **9101** | JAR — JWT-Secured Authorization Request | `/connect/authorize` accepts a signed `request` object, resolves the client's keys, verifies the signature and takes the parameters from inside the JWT with §6.3 precedence (inner values win; outer values not repeated inside are dropped). `ValidateRequestObjectHandler` **replaces** OpenIddict's built-in `ValidateRequestParameter` / `ValidateRequestUriParameter`, which reject both unconditionally. Opt-in via `Features.EnableJar` (default `false` → `request_not_supported`, byte-identical to releases before the flag existed); `request_uri` fetching is a second switch (`Jar.EnableRequestUri`) behind `OutboundUrlGuard`, and an address is fetched only when it equals one of the client's registered `request_uris` (exact match, fragment included; `Jar.RequireRequestUriRegistration`, default `true`, published as `require_request_uri_registration`), while PAR-issued `urn:ietf:params:oauth:request_uri:` values stay with OpenIddict. Unsigned `alg:none` objects are refused with the flag on or off. Discovery advertises `request_parameter_supported` / `request_uri_parameter_supported` / `request_object_signing_alg_values_supported` only while the flag is on — the server never announces a mode it will not serve. Signing-algorithm mismatch against the client's registered hint is `LogOnly` or `Enforce`. Pinned by `ValidateRequestObjectHandlerTests`. |
 | **9126** | Pushed Authorization Requests (PAR) | `POST /connect/par`, configurable `Require PAR`, `request_uri` lifetime (§2.2). |
 | **9449** | DPoP — Demonstrating Proof-of-Possession | Issuance binding (`cnf.jkt`) + `DPoP-Nonce` (§8) with HMAC-signed stateless nonces + resource-server validator (`redb.Identity.Resource.Dpop`). Per-`jkt` replay store (`DpopConsumedJtiProps`). A resource server of your own that validates these tokens with OpenIddict.Validation 7 must skip its proof-of-possession check for `cnf.jkt` and verify the DPoP proof itself ([UPGRADING.md](UPGRADING.md#dpop-bound-access-tokens-at-third-party-resource-servers)). |
 
@@ -782,7 +782,7 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 | **7517** | JSON Web Key + JWKS | `/.well-known/jwks` — verified by `JwksHttpContractTests` (RFC 7517 §5 top-level `keys` array). |
 | **7518** | JSON Web Algorithms | Algorithm allow-list, asymmetric proofs only (matches RFC 9449 §4.2). |
 | **7519** | JSON Web Token | ID tokens, access tokens, DPoP proofs. |
-| **7638** | JWK Thumbprint | SHA-256 thumbprint, base64url-encoded — used as DPoP `jkt` per RFC 9449 §10 (`DpopProofValidator.ComputeJktAsync`, `DpopFullCycleTests`). |
+| **7638** | JWK Thumbprint | SHA-256 thumbprint, base64url-encoded — used as DPoP `jkt` per RFC 9449 §6.1 (`DpopProofValidator.ComputeJktAsync`, `DpopFullCycleTests`). |
 | **7800** | PoP Key Semantics for JWTs | `cnf` claim with `jkt` (DPoP proof-of-possession-bound access tokens — `AttachDpopConfirmationClaimHandler`). |
 | **8176** | Authentication Method Reference Values | `amr` claim values (`pwd`, `mfa`, `otp`, `face`, `fpt`, `hwk`, etc.) emitted by `IdentityPrincipalBuilder`, plus the standardised `mfa` marker per §2. |
 
@@ -793,9 +793,9 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 | `/scim/v2/Users` (CRUD + PATCH) | RFC 7644 §3 |
 | `/scim/v2/Groups` (CRUD + PATCH) | RFC 7644 §3 |
 | `/scim/v2/Bulk` | RFC 7644 §3.7, partial-success semantics |
-| `/scim/v2/ServiceProviderConfig`, `/Schemas`, `/ResourceTypes` | Unauthenticated per RFC 7643 §5 |
+| `/scim/v2/ServiceProviderConfig`, `/Schemas`, `/ResourceTypes` | Unauthenticated; RFC 7643 §5 asks for `authenticationSchemes` to be readable without prior authentication |
 | Attribute names | Verbatim per RFC 7643 §7 — `IdentityCodecProfilesTests` pins that no naming policy mangles them. |
-| Wire serialization | UTF-8 JSON per RFC 8259 §8.1; null attributes omitted per RFC 7644 §3.8. |
+| Wire serialization | UTF-8 JSON per RFC 8259 §8.1; null attributes omitted per RFC 7643 §2.5. |
 
 ### MFA
 
@@ -820,7 +820,7 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 
 | RFC | Coverage |
 |---|---|
-| **6265 / 6265bis** | `SameSite=Lax\|Strict\|None`; `__Host-` prefix only emitted when `Secure=true` per §4.1.3.2; empty-value cookie treated as delete directive per §5.2.2. Pinned by `CookieDefaultsTests` + `IdentityCookieFormatterTests`. |
+| **6265 / 6265bis** | `SameSite=Lax\|Strict\|None`; `__Host-` prefix only emitted when `Secure=true` per 6265bis §4.1.3.2; a clearing cookie carries `Max-Age=0`, which RFC 6265 §5.2.2 turns into immediate expiry. Pinned by `CookieDefaultsTests` + `IdentityCookieFormatterTests`. |
 | **6585** | Additional HTTP Status Codes — `429 Too Many Requests` + `Retry-After` on rate-limited `/connect/token`, `/connect/par`, `/connect/register` (§4). Pinned by `demo_throttle_rfc6585`. |
 | **7230** | HTTP/1.1 Message Syntax — Bearer-header OWS tolerance (`ManagementBearerAuthProcessor`, `BearerParsingD6Tests`). |
 | **7231** | HTTP/1.1 Semantics — `Retry-After` delta-seconds format (§7.1.3) emitted by rate-limit responses (`RateLimitMetricsAndRetryAfterTests`). |
@@ -834,7 +834,7 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 
 | Primitive | Coverage |
 |---|---|
-| **Argon2id** | Password hashing — PHC string format with unpadded base64 per **RFC 7693 §3.5** (`Argon2idPasswordHasher`). |
+| **Argon2id** | Identity's password hasher (`Argon2idPasswordHasher`): Argon2id per **RFC 9106** (version 0x13; the defaults of 64 MiB, 3 iterations, 4 lanes, a 16-byte salt and a 32-byte hash are its second recommended option, §4), stored as a PHC string with unpadded base64 (RFC 4648 §3.2; the PHC string format itself is not an RFC). It hashes the password-history entries. Passwords in `_users` are hashed by the hasher of the redb host (the container that registers redb): BCrypt by default, Argon2id when the host registers Identity's `MultiFormatPasswordHasher` there before redb. |
 | **PBKDF2 / RFC 2898** | Secret derivation for MFA shared-secret encryption (`MfaService` via `Rfc2898DeriveBytes.Pbkdf2(SHA-256)`). |
 | Recovery codes | One-shot, pepper-encrypted, marked consumed in the same transaction as session creation. |
 | Brute-force defense | Per-IP rate limits, per-`(IP+user)` failure ceiling with security-channel logger. |
@@ -848,15 +848,15 @@ breakdown: **[`OPENID_CERTIFICATION.md`](OPENID_CERTIFICATION.md)**.
 
 ### Tally
 
-**42 RFCs cited by number in production code.** Reproduce with:
+**44 RFCs cited by number in production code.** Reproduce with:
 
 ```sh
 grep -rhoE 'RFC[ -]?[0-9]{4}' --include=*.cs src | tr -d ' -' | sort -u
 ```
 
-> 1918, 4226, 4514, 4515, 6238, 6265, 6598, 6749, 6750, 7009, 7230, 7234, 7235, 7515, 7517, 7519, 7521, 7523, 7591, 7592, 7636, 7638, 7643, 7644, 7662, 7693, 7800, 7807, 8176, 8252, 8259, 8414, 8417, 8628, 8693, 8705, 8707, 9068, 9101, 9126, 9449, 9457
+> 1918, 4226, 4514, 4515, 4648, 6238, 6265, 6598, 6749, 6750, 7009, 7230, 7234, 7235, 7515, 7517, 7519, 7521, 7523, 7591, 7592, 7636, 7638, 7643, 7644, 7662, 7800, 7807, 8176, 8252, 8259, 8414, 8417, 8628, 8693, 8705, 8707, 9068, 9101, 9106, 9110, 9126, 9449, 9457
 
-**Four more are cited only from `tests/`** (46 across `src` + `tests`), because the RFC is what the assertion pins rather than something the production path names:
+**Four more are cited only from `tests/`** (48 across `src` + `tests`), because the RFC is what the assertion pins rather than something the production path names:
 
 > 5737 (TEST-NET-1 — unreachable-host LDAP resilience), 7231 (`Retry-After` delta-seconds format), 7232 (`ETag` / `If-Match` → 412 on SCIM), 7239 (`unknown` as a legal proxy identifier in `X-Forwarded-For` parsing).
 
@@ -901,7 +901,7 @@ None are blockers for the core IS profile; PRs welcome:
 
 | Engine | Open-source package | Pro package | Notes |
 |---|---|---|---|
-| PostgreSQL 13+ | `redb.Postgres` | `redb.Postgres.Pro` | Battle-tested production target; `LISTEN/NOTIFY`-aware caches in Pro |
+| PostgreSQL 15+ | `redb.Postgres` | `redb.Postgres.Pro` | Battle-tested production target; `LISTEN/NOTIFY`-aware caches in Pro |
 | Microsoft SQL Server 2019+ | `redb.MSSql` | `redb.MSSql.Pro` | Full parity for OAuth / SCIM / MFA / WebAuthn; Service Broker hooks in Pro |
 | SQLite 3.44+ | `redb.SQLite` | `redb.SQLite.Pro` | Single-file / embedded target for dev, edge and small deployments; same schemes, same contracts |
 
@@ -976,7 +976,7 @@ Identity is designed for N-replica deployments where leadership rotates without 
 | Concern | Mechanism |
 |---|---|
 | DataProtection key-ring across replicas | `RedbXmlRepository` — redb-persisted XML keys, registered as the ring's repository, so every node reads and writes the same ring. Every replica refreshes its in-memory snapshot every `XmlRepositoryRefreshInterval` (default 12 h, half of the 24 h DataProtection refresh of the active key). **Not** cluster-gated by design — every node must catch keys rotated by others. |
-| OAuth signing keys across replicas | `PropsSigningKeyStore` — RSA 2048 PEMs, DataProtection-encrypted at rest, bootstrapped under a distributed lock so only one replica generates the first key. Off by default (`UsePropsSigningKeyStore=false`); switch it on for multi-replica. |
+| OAuth signing keys across replicas | `PropsSigningKeyStore` — RSA 2048 PEMs, DataProtection-encrypted at rest, bootstrapped under a distributed lock so only one replica generates the first key. Off by default (`UsePropsSigningKeyStore=false`); switch it on for multi-replica. Rotated automatically by a leader-only job: the successor is published and trusted on every node `PublishAhead` before it signs; every write of a key is conditional, so concurrent rotations leave one active key (options under `Identity:SigningKeyRotation`, see [DEPLOYMENT.md](DEPLOYMENT.md#signing-keys)). |
 | Cleanup timers (tokens / sessions / MFA OTP / WebAuthn challenges / revoked SIDs) | Registered with `.Cluster(true)` — leader-only in a clustered Tsak deployment, silently ignored in standalone. Even without the marker, every cleanup uses `IBackgroundDeletionService` (claim pattern), so concurrent execution is safe — `.Cluster(true)` is belt-and-suspenders + log-noise reduction. |
 | MFA atomicity under concurrency | `SELECT FOR UPDATE` on the MFA row + `FailedAttempts++` inside the same transaction. TOTP replay window enforced per RFC 6238 §5.2. |
 | Backchannel logout across replicas | `/revoked-sids/add` writes the revocation; `/revoked-sids/since?cursor=` lets every RP replica pull deltas. Push-and-poll, not push-only — survives lost RP nodes and broken network partitions. |
@@ -1058,14 +1058,14 @@ Surface under Tsak's aggregated `/api/health/{startup,live,ready}`. Defined in [
 
 ## Audit event catalogue
 
-**109 typed audit events across 7 categories** — single source of truth in [IdentityAuditEventIds.cs](src/redb.Identity.Contracts/Routes/IdentityAuditEventIds.cs), with `IdentityAuditCategories.CategoryOf(eventType)` as the one mapping from event to bucket. Every event lands in the flat `identity_audit_log` table (see the storage section — audit is the one part of Identity that is deliberately relational, not props) and, if configured, goes through the delivery outbox to Kafka / Elasticsearch / RabbitMQ / log (see Audit targets below). Plaintext secrets are never persisted to audit — rotations log a `ClientSecretRotated` marker only.
+**110 typed audit events across 7 categories** — single source of truth in [IdentityAuditEventIds.cs](src/redb.Identity.Contracts/Routes/IdentityAuditEventIds.cs), with `IdentityAuditCategories.CategoryOf(eventType)` as the one mapping from event to bucket. Every event lands in the flat `identity_audit_log` table (see the storage section — audit is the one part of Identity that is deliberately relational, not props) and, if configured, goes through the delivery outbox to Kafka / Elasticsearch / RabbitMQ / log (see Audit targets below). Plaintext secrets are never persisted to audit — rotations log a `ClientSecretRotated` marker only.
 
 | Category | Count | Examples |
 |---|---:|---|
 | `authentication` | 14 | `UserLoggedIn`, `UserLoggedOut`, `LoginFailed`, `PasswordChanged`, the password-reset chain (`Requested` / `TokenIssued` / `Completed` / `Failed`), email verification (`Sent` / `Completed` / `Failed`), email change (`Requested` / `Completed` / `Failed`) |
 | `authorization` | 14 | `TokenIssued`, `TokenRevoked`, `TokenIntrospected`, `AuthorizationGranted`, `ConsentGranted` / `Revoked` / `AllConsentsRevoked`, `DeviceCodeIssued` / `Verified` / `Denied`, `ParRequestAccepted` / `Rejected`, `DpopBindingApplied`, `DpopReplayDetected` |
 | `admin` | 42 | `ClientRegistered` / `Updated` / `Deleted` / `SecretRotated`, `Scope*`, `ClaimMapper*`, `ClaimScope*` (+ `Assigned` / `Unassigned`), `User*`, `Group*` (+ `Moved`), `Member*`, the role registry (`RoleCreated` / `Updated` / `Deleted`, `RoleAssignedUser` / `Group`, `RoleScopeAttached` / `Detached`) and webhook subscriptions (`Created` / `Updated` / `Deleted` / `SecretRotated`) |
-| `federation` | 9 | `FederationChallengeInitiated`, `FederationStateValidationFailed`, `FederatedUserLoggedIn`, `FederatedIdentityLinked` / `Unlinked`, `FederatedEmailConflict`, `FederationProvider*` |
+| `federation` | 10 | `FederationChallengeInitiated`, `FederationStateValidationFailed`, `FederatedUserLoggedIn`, `FederatedIdentityLinked` / `Unlinked`, `FederatedEmailConflict`, `ExternalAccountMatchRefused`, `FederationProvider*` |
 | `mfa` | 10 | `MfaEnrolled`, `MfaDisabled`, `MfaChallengeIssued`, `MfaVerifyFailed`, `MfaRecoveryCodeUsed` / `CodesDownloaded`, `MfaWebAuthnRegistered` / `Asserted` / `Revoked` / `SignCounterAnomaly` |
 | `scim` | 9 | `ScimUserCreated` / `Replaced` / `Patched` / `Deleted`, `ScimGroupCreated` / `Replaced` / `Patched` / `Deleted`, `ScimBulkProcessed` |
 | `system` | 13 | `SessionRevoked` / `AllSessionsRevoked` / `SessionsPruned`, `SidRevoked` / `RevokedSidsPruned`, `MfaOtpPruned`, `IdempotencyRecordsPruned`, `TokenCleanupRan` / `TokensPruned`, `TokensRevokedByUser`, plus the dry-run markers `AllSessionsRevocationPreviewed` / `TokensPrunePreviewed` / `IdempotencyRecordsPrunePreviewed` |
@@ -1143,7 +1143,7 @@ and the fairness limits per target.
   waiting; past that the request that raised the event runs it itself, so a slow audit write slows requests down
   instead of piling up work.
 
-> Notable security events to wire into your SIEM first: `LoginFailed`, `MfaVerifyFailed`, `MfaWebAuthnSignCounterAnomaly`, `DpopReplayDetected`, `FederationStateValidationFailed`, `FederatedEmailConflict`, `ClientSecretRotated`, `AllSessionsRevoked`, `AllConsentsRevoked`.
+> Notable security events to wire into your SIEM first: `LoginFailed`, `MfaVerifyFailed`, `MfaWebAuthnSignCounterAnomaly`, `DpopReplayDetected`, `FederationStateValidationFailed`, `FederatedEmailConflict`, `ExternalAccountMatchRefused`, `ClientSecretRotated`, `AllSessionsRevoked`, `AllConsentsRevoked`.
 
 ---
 

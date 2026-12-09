@@ -18,7 +18,7 @@ namespace redb.Identity.Core.Module;
 /// transaction runs on the exchange-cached connection, so the stores were writing outside it: no
 /// atomicity, and — because the second connection blocks on the row locks the first one holds while
 /// the first awaits the call that opened the second — a deadlock that only cleared on the 30s
-/// transaction timeout. See <c>doc/PERF_RULES.md</c>, rule 1.
+/// transaction timeout.
 /// </para>
 /// <para>
 /// Scoped. Set once by whoever opens the scope (see <c>IdentityRouteContextExtensions</c>), read by

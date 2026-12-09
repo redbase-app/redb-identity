@@ -11,6 +11,7 @@ Status (2026-04-30): the LDAP integration is **shipped today as part of
     "Providers": [
       {
         "ProviderName": "ldap",
+        "AcceptSyncProviderNames": [ "ldap-sync" ], // accounts of this LDAP sync sign in here (the default)
         "Server": "ldap.example.com",
         "Port": 389,
         "BindDn": "cn=svc,dc=example,dc=com",

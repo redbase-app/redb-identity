@@ -118,7 +118,7 @@ internal static class IdentityModuleHost
         // (IdentityRouteContextExtensions / RedbRouteOpenIddictServerHandler); read by HostRedbScope,
         // which uses it to bind IRedbService to the exchange's connection instead of opening a
         // second one. Without this, nothing inside the child container can join a route-level redb
-        // transaction — see HostRedbScope's remarks and doc/PERF_RULES.md rule 1.
+        // transaction — see HostRedbScope's remarks.
         services.AddScoped<IdentityExchangeAccessor>();
 
         services.AddScoped<HostRedbScope>();
@@ -194,9 +194,8 @@ internal sealed class ChildHostDisposeListener : IRouteLifecycleListener
 /// ambient scope <c>.Transacted()</c> opens) runs on the connection redb.Route caches on the exchange, so the
 /// OpenIddict stores were writing on a different one: no atomicity at all, and worse — the second
 /// connection blocks on row locks the first one holds, while the first is awaiting the very call
-/// that opened the second. Deadlock, cleared only by the 30s transaction timeout. That is exactly
-/// rule 1 of <c>doc/PERF_RULES.md</c> ("do not open a fresh DI scope inside a route processor that
-/// runs under a transaction"), and it is why <c>WithRedbTx</c> had to be stripped from the token
+/// that opened the second. Deadlock, cleared only by the 30s transaction timeout. Hence the rule:
+/// do not open a fresh DI scope inside a route processor that runs under a transaction; and it is why <c>WithRedbTx</c> had to be stripped from the token
 /// route. It is not a SQLite quirk: the rule is written about Npgsql. SQLite (single writer) only
 /// makes the symptom louder.
 /// </para>

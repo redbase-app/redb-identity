@@ -184,7 +184,8 @@ internal sealed class ApplyDiscoveryResponseHandler
                 {
                     id = p.ProviderId,
                     display_name = p.DisplayName,
-                    authorization_endpoint = $"{issuerBase}/federation/{p.ProviderId}/login"
+                    // The challenge route of the HTTP facade (HttpFacadeRouteBuilder); the provider goes in the query.
+                    authorization_endpoint = $"{issuerBase}/connect/external-login?provider={Uri.EscapeDataString(p.ProviderId)}"
                 })
                 .ToList();
             if (providerList.Count > 0)

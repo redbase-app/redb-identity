@@ -43,8 +43,7 @@ usually manages users somewhere else. WS-Federation is a separate protocol with 
 The `RequestSecurityTokenResponse` carries our ordinary JWT as a `wsse:BinarySecurityToken`, declared
 with the RFC 8693 JWT value type. No second token format enters the system, so introspection and
 revocation work on it without a single change — it is literally the same object every other transport
-issues. SAML assertions are deliberately not implemented; the reasoning, and the conditions under
-which that would be revisited, are in `doc/SOAP/OPEN_QUESTIONS.md`.
+issues. SAML assertions are deliberately not implemented.
 
 ## Refusals are faults
 

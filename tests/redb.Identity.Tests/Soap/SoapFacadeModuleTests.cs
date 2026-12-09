@@ -13,8 +13,7 @@ namespace redb.Identity.Tests.Soap;
 /// host builds a child container, and its route builder mounts the STS listener.
 /// <para>
 /// <c>InitRoute.main</c> is called exactly the way the worker calls it, so everything but Tsak's own ALC
-/// loading is exercised. The packaging path is verified by loading the <c>.tpkg</c> in a worker — see
-/// <c>doc/SOAP/CHECKLIST.md</c>.
+/// loading is exercised. The packaging path is verified by loading the <c>.tpkg</c> in a worker.
 /// </para>
 /// </summary>
 public class SoapFacadeModuleTests : IAsyncLifetime

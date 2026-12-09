@@ -8,9 +8,8 @@
 
   <ItemGroup>
     <!--
-      Phase 8: Http facade is project-reference-isolated from Core. Core/Http exchange
-      runs purely over `direct-vm://identity-*` brokered messages whose DTOs live in
-      `redb.Identity.Contracts`. See docs/PHASE-8-FACADE-ISOLATION-PLAN-RU.md.
+      A facade never references Core. Core and this facade exchange messages purely over
+      `direct-vm://identity-*`, whose DTOs live in `redb.Identity.Contracts`.
     -->
     <ProjectReference Include="..\redb.Identity.Contracts\redb.Identity.Contracts.csproj" />
     <!--

@@ -9,7 +9,9 @@ using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Server;
 using OpenIddict.Validation;
 using redb.Core;
+using redb.Core.Exceptions;
 using redb.Core.Models.Entities;
+using redb.Identity.Core.Configuration;
 using redb.Identity.Core.Models;
 
 namespace redb.Identity.Core.Keys;
@@ -29,6 +31,7 @@ namespace redb.Identity.Core.Keys;
 public sealed class PropsSigningKeyStore : ISigningKeyStore
 {
     private const string ProtectorPurpose = "redb.identity.signing-keys.v1";
+    private static readonly TimeSpan DefaultKeyLifetime = TimeSpan.FromDays(90);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<PropsSigningKeyStore> _logger;
@@ -133,53 +136,32 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .GetRequiredService<IDataProtectionProvider>()
             .CreateProtector(ProtectorPurpose);
 
-        // 1. Demote every currently-active key of this kind. The keys stay in the JWKS and in
-        //    OpenIddict's credentials until their own NotAfter passes — that's the entire point of
-        //    rotation: a smooth handover so RPs that cached the JWKS continue to validate tokens
-        //    signed under the old key. RetireAsync is the explicit "stop trusting it now" step:
-        //    it sets NotAfter to the present, and on the next options refresh the key is gone
-        //    from the JWKS, from minting and from validation alike.
-        var activeRows = await redb.Query<SigningKeyProps>()
-            .Where(k => k.KeyKind == keyKind && k.IsActive)
-            .ToListAsync()
+        // The new key is written first, under the succession key, and only the writer that got in demotes the
+        // previously active keys. The demoted keys stay in the JWKS and in OpenIddict's credentials until their
+        // own NotAfter passes - the handover for relying parties that cached the JWKS. RetireAsync is the explicit
+        // "stop trusting it now" step. Two rotations at once (or a rotation racing the heal or the rotation job)
+        // end with one active key: the loser mints nothing and returns the winner's key.
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, DateTimeOffset.UtcNow)
             .ConfigureAwait(false);
-        foreach (var row in activeRows)
+        if (!minted.Won)
         {
-            row.Props.IsActive = false;
-            await redb.SaveAsync(row).ConfigureAwait(false);
+            _logger.LogInformation(
+                "redb.Identity: a concurrent rotation of the {Kind} key won; returning its key kid={Kid}",
+                keyKind, minted.Row.Props.Kid);
+        }
+        else
+        {
+            _logger.LogDebug(
+                "redb.Identity: rotated signing key kind={Kind} new_kid={Kid} demoted={Demoted} algorithm={Alg}",
+                keyKind, minted.Row.Props.Kid, minted.Demoted, minted.Row.Props.Algorithm);
         }
 
-        // 2. Mint the new active key.
-        var (algorithm, pemBytes) = GenerateKey(keyKind);
-        var kid = "k_" + Guid.NewGuid().ToString("N");
-        var protectedPem = Convert.ToBase64String(protector.Protect(pemBytes));
-
-        var now = DateTimeOffset.UtcNow;
-        var obj = new RedbObject<SigningKeyProps>(new SigningKeyProps
-        {
-            Kid = kid,
-            KeyKind = keyKind,
-            Algorithm = algorithm,
-            EncryptedPem = protectedPem,
-            NotBefore = now,
-            NotAfter = now.AddDays(90),
-            IsActive = true,
-        });
-        obj.name = kid;
-        await redb.SaveAsync(obj).ConfigureAwait(false);
-
-        InvalidateOpenIddictOptionsCache(scope.ServiceProvider);
-
-        _logger.LogDebug(
-            "redb.Identity: rotated signing key kind={Kind} new_kid={Kid} demoted={Demoted} algorithm={Alg}",
-            keyKind, kid, activeRows.Count, algorithm);
-
-        var pemBytesForReturn = protector.Unprotect(Convert.FromBase64String(protectedPem));
-        var material = new SigningKeyMaterial(
-            kid, keyKind, algorithm,
-            ParsePem(pemBytesForReturn, algorithm),
-            now, now.AddDays(90), true);
-        return material;
+        var p = minted.Row.Props;
+        var pemBytes = protector.Unprotect(Convert.FromBase64String(p.EncryptedPem));
+        return new SigningKeyMaterial(
+            p.Kid, p.KeyKind, p.Algorithm,
+            ParsePem(pemBytes, p.Algorithm),
+            p.NotBefore, p.NotAfter, p.IsActive);
     }
 
     public async Task<bool> RetireAsync(string kid, CancellationToken ct = default)
@@ -247,56 +229,169 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .GetRequiredService<IDataProtectionProvider>()
             .CreateProtector(ProtectorPurpose);
 
-        var hasActive = await redb.Query<SigningKeyProps>()
-            .Where(k => k.KeyKind == keyKind && k.IsActive)
+        // A key counts only while it is active AND inside its validity window. Asking only "is there an
+        // active row" let a store whose active key had lapsed look bootstrapped: nothing was minted, the
+        // working set (GetAllAsync) was empty, and OpenIddict could neither sign nor build its options.
+        // A successor the rotation job published ahead of use is active with its window still to come; it
+        // counts, so the heal never mints next to it.
+        var now = DateTimeOffset.UtcNow;
+        var hasUsable = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
             .AnyAsync()
             .ConfigureAwait(false);
-        if (hasActive)
+        if (hasUsable)
             return;
+
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, now).ConfigureAwait(false);
+        if (!minted.Won)
+        {
+            _logger.LogInformation(
+                "redb.Identity: another node minted the {Kind} key that succeeds {Predecessor}; continuing with it",
+                keyKind, minted.PredecessorKid ?? "(none)");
+            return;
+        }
+
+        if (minted.PredecessorKid is null)
+            _logger.LogInformation(
+                "redb.Identity: bootstrapped signing key kind={Kind} kid={Kid} algorithm={Alg}",
+                keyKind, minted.Row.Props.Kid, minted.Row.Props.Algorithm);
+        else
+            _logger.LogWarning(
+                "redb.Identity: no active {Kind} key was inside its validity window; minted kid={Kid} algorithm={Alg} and demoted {Demoted} lapsed key(s). Rotate before NotAfter to avoid this gap",
+                keyKind, minted.Row.Props.Kid, minted.Row.Props.Algorithm, minted.Demoted);
+    }
+
+    /// <summary>
+    /// The rotation job's step for one kind: when the active key has less than <paramref name="rotateBefore"/>
+    /// left, mints a successor whose window starts <paramref name="publishAhead"/> from now and demotes the
+    /// current key, which keeps signing until then. Returns the successor, or <c>null</c> when nothing was due,
+    /// when no active key exists (the heal's case), or when another writer minted the successor first.
+    /// </summary>
+    internal async Task<SigningKeyMaterial?> RotateIfDueAsync(
+        string keyKind, TimeSpan rotateBefore, TimeSpan publishAhead, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(keyKind);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
+        var protector = scope.ServiceProvider
+            .GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(ProtectorPurpose);
+
+        var now = DateTimeOffset.UtcNow;
+        var active = (await redb.Query<SigningKeyProps>()
+                .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
+                .ToListAsync()
+                .ConfigureAwait(false))
+            .OrderByDescending(r => r.Props.NotAfter)
+            .FirstOrDefault();
+        if (active is null || active.Props.NotAfter - now >= rotateBefore)
+            return null;
+
+        // The successor takes over when PublishAhead has passed, or when the current key ends, whichever comes
+        // first: a key found with less than PublishAhead left (the first start after an upgrade) must not leave
+        // a gap in which no key is in its window.
+        var takeOver = now + publishAhead;
+        if (active.Props.NotAfter < takeOver) takeOver = active.Props.NotAfter;
+
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, takeOver)
+            .ConfigureAwait(false);
+        if (!minted.Won)
+            return null;
+
+        var p = minted.Row.Props;
+        _logger.LogInformation(
+            "redb.Identity: {Kind} key rotation: next kid={Kid} published now, used from {NotBefore:o}, valid until {NotAfter:o}; current kid={Current} keeps signing until then and validates until {CurrentNotAfter:o}",
+            keyKind, p.Kid, p.NotBefore, p.NotAfter, active.Props.Kid, active.Props.NotAfter);
+
+        var pemBytes = protector.Unprotect(Convert.FromBase64String(p.EncryptedPem));
+        return new SigningKeyMaterial(p.Kid, p.KeyKind, p.Algorithm, ParsePem(pemBytes, p.Algorithm),
+            p.NotBefore, p.NotAfter, p.IsActive);
+    }
+
+    /// <summary>
+    /// The kids of every stored key still inside or ahead of its window. One query, no decryption: what a node
+    /// compares with the set its token options were built from.
+    /// </summary>
+    internal async Task<IReadOnlySet<string>> ListLiveKidsAsync(CancellationToken ct = default)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
+        var now = DateTimeOffset.UtcNow;
+        var rows = await redb.Query<SigningKeyProps>()
+            .Where(k => k.NotAfter > now)
+            .ToListAsync()
+            .ConfigureAwait(false);
+        return rows.Select(r => r.Props.Kid).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private sealed record MintResult(bool Won, RedbObject<SigningKeyProps> Row, string? PredecessorKid, int Demoted);
+
+    /// <summary>
+    /// Writes a new active key of <paramref name="keyKind"/> whose window starts at <paramref name="notBefore"/>,
+    /// then demotes every other active key of the kind.
+    /// <para>
+    /// The conditional write: the new row's object key names the row it succeeds - the newest row of the kind,
+    /// or none in an empty store - so every writer that finds the same state writes the same key and the
+    /// database lets exactly one in. A writer that loses mints nothing and demotes nothing; it gets the winner's
+    /// row back. The heal, an explicit rotation and the rotation job all write through here, so none of them,
+    /// on any number of nodes, can leave two active keys of a kind.
+    /// </para>
+    /// </summary>
+    private async Task<MintResult> MintSuccessorAsync(
+        IServiceProvider services, IRedbService redb, IDataProtector protector, string keyKind, DateTimeOffset notBefore)
+    {
+        var newest = await NewestAsync(redb, keyKind).ConfigureAwait(false);
+        var succession = $"signing-key:{keyKind}:after:{newest?.Props.Kid ?? "none"}";
+        var lifetime = services.GetService<IOptions<RedbIdentityOptions>>()?.Value.SigningKeyRotation.KeyLifetime
+            ?? DefaultKeyLifetime;
 
         var (algorithm, pemBytes) = GenerateKey(keyKind);
         var kid = "k_" + Guid.NewGuid().ToString("N");
-        var protectedPem = Convert.ToBase64String(protector.Protect(pemBytes));
-
-        var now = DateTimeOffset.UtcNow;
         var obj = new RedbObject<SigningKeyProps>(new SigningKeyProps
         {
             Kid = kid,
             KeyKind = keyKind,
             Algorithm = algorithm,
-            EncryptedPem = protectedPem,
-            NotBefore = now,
-            NotAfter = now.AddDays(90),
+            EncryptedPem = Convert.ToBase64String(protector.Protect(pemBytes)),
+            NotBefore = notBefore,
+            NotAfter = notBefore + lifetime,
             IsActive = true,
         });
         obj.name = kid;
+        obj.value_unique = succession;
 
         try
         {
             await redb.SaveAsync(obj).ConfigureAwait(false);
-            _logger.LogInformation(
-                "redb.Identity: bootstrapped signing key kind={Kind} kid={Kid} algorithm={Alg}",
-                keyKind, kid, algorithm);
         }
-        catch (Exception ex)
+        catch (RedbUniqueViolationException ex) when (ex.Kind == RedbUniqueViolationKind.ObjectKey)
         {
-            // Racy bootstrap: another replica may have written the first key concurrently.
-            // Check-then-rethrow-if-nothing-there would be nice but we cannot distinguish
-            // unique-violation cleanly without provider-specific plumbing; re-read and log.
-            var collisionWinner = await redb.Query<SigningKeyProps>()
-                .Where(k => k.KeyKind == keyKind && k.IsActive)
-                .AnyAsync()
-                .ConfigureAwait(false);
-            if (collisionWinner)
-            {
-                _logger.LogInformation(ex,
-                    "redb.Identity: bootstrap write collided with another replica (kind={Kind}); continuing with the winning key",
-                    keyKind);
-                return;
-            }
-            throw;
+            var winner = await NewestAsync(redb, keyKind).ConfigureAwait(false)
+                ?? throw new InvalidOperationException(
+                    $"The {keyKind} key that succeeds {newest?.Props.Kid ?? "(none)"} was written by another node but cannot be read.", ex);
+            return new MintResult(false, winner, newest?.Props.Kid, 0);
         }
+
+        var others = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind && k.IsActive && k.Kid != kid)
+            .ToListAsync()
+            .ConfigureAwait(false);
+        foreach (var row in others)
+        {
+            row.Props.IsActive = false;
+            await redb.SaveAsync(row).ConfigureAwait(false);
+        }
+
+        InvalidateOpenIddictOptionsCache(services);
+        return new MintResult(true, obj, newest?.Props.Kid, others.Count);
     }
+
+    private static Task<RedbObject<SigningKeyProps>?> NewestAsync(IRedbService redb, string keyKind)
+        => redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind)
+            .OrderByDescendingRedb(o => o.DateCreate)
+            .FirstOrDefaultAsync();
 
     private static (string Algorithm, byte[] PemBytes) GenerateKey(string keyKind)
     {

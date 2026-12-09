@@ -38,6 +38,16 @@ public class FederationProviderConfig
     /// <summary>Display order on login page. Lower = shown first. Default: 100.</summary>
     public int Priority { get; set; } = 100;
 
+    /// <summary>
+    /// <c>Kind=oidc</c> only: treat the provider's <c>email</c> as verified when its id_token carries no
+    /// <c>email_verified</c> claim. Default <c>false</c>: such an e-mail is not used as the login or the
+    /// e-mail of a new account. Set it only for a provider that controls its users' addresses, for
+    /// example a single-tenant Microsoft Entra ID or an AD FS of your own; never for a multi-tenant
+    /// authority where any tenant can set any address. An explicit <c>email_verified: false</c> is
+    /// never overridden.
+    /// </summary>
+    public bool TrustEmailWithoutClaim { get; set; }
+
     /// <summary>Optional claim mappings: external claim type → internal claim type.</summary>
     public Dictionary<string, string>? ClaimMappings { get; set; }
 

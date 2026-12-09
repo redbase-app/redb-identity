@@ -93,7 +93,7 @@ internal sealed class IdempotencyProcessor : IProcessor
             var redb = _context.GetRedbService(_redbName, exchange);
             var now = _timeProvider.GetUtcNow();
 
-            // V4-UNIQUE (owner decision R5(v), doc/v4/00 §6): the enforced key is
+            // V4-UNIQUE: the enforced key is
             // ValueUnique = SHA-256(name) — a probe of the core unique index; the Name
             // lookup covers legacy rows written before the upgrade (they fade with the TTL).
             var keyHash = IdempotencyKeyHash.Sha256Hex(name);

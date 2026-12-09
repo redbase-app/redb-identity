@@ -8,9 +8,8 @@
 
   <ItemGroup>
     <!--
-      Phase 8 invariant: a facade is project-reference-isolated from Core. Core and this facade exchange
-      messages purely over `direct-vm://identity-*`, whose DTOs live in redb.Identity.Contracts.
-      See doc/PHASE-8-FACADE-ISOLATION-PLAN-RU.md and doc/SOAP/ARCHITECTURE.md.
+      A facade never references Core. Core and this facade exchange messages purely over
+      `direct-vm://identity-*`, whose DTOs live in `redb.Identity.Contracts`.
     -->
     <ProjectReference Include="..\redb.Identity.Contracts\redb.Identity.Contracts.csproj" />
     <PackageReference Include="redb.Route.Soap" />

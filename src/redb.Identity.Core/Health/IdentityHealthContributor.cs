@@ -64,7 +64,40 @@ public sealed class IdentityHealthContributor : IModuleHealthContributor
         if (!await CheckDeliveryBacklogAsync(ct).ConfigureAwait(false))
             return HealthStatus.Degraded;
 
+        if (!CheckRotationWindow())
+            return HealthStatus.Degraded;
+
         return HealthStatus.Healthy;
+    }
+
+    /// <summary>
+    /// With automatic rotation on, an explicit <c>SigningKeyRotation:RotateBefore</c> must cover the longest token
+    /// lifetime plus skew, PublishAhead and CheckInterval. Shorter means tokens issued in the uncovered tail before
+    /// a rotation stop validating when the old key ends (refresh tokens lost, users sign in again): nothing stops
+    /// working, so Degraded with the reason in the log.
+    /// </summary>
+    private bool CheckRotationWindow()
+    {
+        var options = _serviceProvider.GetService<IOptions<redb.Identity.Core.Configuration.RedbIdentityOptions>>()?.Value;
+        if (RotationWindowShortfall(options) is not { } shortfall) return true;
+
+        _logger.LogWarning(
+            "Identity health: SigningKeyRotation.RotateBefore ({RotateBefore}) is shorter than the {Required} the token lifetimes need " +
+            "(longest token lifetime + 5 min skew + PublishAhead + CheckInterval); tokens issued in the last {Shortfall} before a rotation " +
+            "stop validating when the old key ends. Raise RotateBefore or leave it unset to derive it.",
+            shortfall.RotateBefore, shortfall.Required, shortfall.Required - shortfall.RotateBefore);
+        return false;
+    }
+
+    /// <summary>The configured and the required rotation window when the configured one falls short; otherwise null.</summary>
+    internal static (TimeSpan RotateBefore, TimeSpan Required)? RotationWindowShortfall(
+        redb.Identity.Core.Configuration.RedbIdentityOptions? options)
+    {
+        if (options is null || !options.UsePropsSigningKeyStore) return null;
+        var rotation = options.SigningKeyRotation;
+        if (!rotation.Enabled || rotation.RotateBefore is not { } rotateBefore) return null;
+        var required = rotation.RequiredRotateBefore(options);
+        return rotateBefore < required ? (rotateBefore, required) : null;
     }
 
     /// <summary>

@@ -115,7 +115,7 @@ internal sealed class LoginProcessor : IProcessor
         else
         {
             // C14 / SEC-A20: do NOT echo provider-specific error text back to the caller.
-            // ResolveExternalUser may have produced a richer message (e.g. "Account locked
+            // ResolveExternalUserCore may have produced a richer message (e.g. "Account locked
             // by external IdP"), but exposing it here lets an attacker enumerate accounts
             // and probe for state. The actual message is preserved in server logs by
             // LoginService for operator triage.
@@ -125,6 +125,9 @@ internal sealed class LoginProcessor : IProcessor
                 ["error"] = "access_denied",
                 ["error_description"] = "Invalid credentials."
             };
+
+            if (result.IsExternalAccountRefused)
+                FederationCallbackProcessor.SetAccountRefusedAudit(exchange, result, timeProvider);
         }
     }
 }

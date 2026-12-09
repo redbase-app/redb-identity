@@ -13,7 +13,7 @@ using Xunit;
 namespace redb.Identity.Tests.V4Unique;
 
 /// <summary>
-/// F1 of the V4-UNIQUE refactoring (doc/v4/01): the four OAuth keys are enforced by the
+/// F1 of the V4-UNIQUE refactoring: the four OAuth keys are enforced by the
 /// database via <c>[RedbUnique]</c> on every provider.
 ///
 /// <para>
@@ -22,7 +22,7 @@ namespace redb.Identity.Tests.V4Unique;
 /// <c>_objects.value_string</c>, so a plain <c>SaveAsync</c> wrote no key and nothing
 /// collided (the old artificial indexes guarded only the mirror column, and on MSSQL the
 /// three <c>value_string</c> indexes did not exist at all). Verified red in a worktree at
-/// the pre-F1 commit, full-suite run (see doc/v4/01 §5).
+/// the pre-F1 commit, full-suite run.
 /// </para>
 /// </summary>
 public sealed class V4UniqueKeyTests : IAsyncLifetime
@@ -166,7 +166,7 @@ public sealed class V4UniqueKeyTests : IAsyncLifetime
         secondId.Should().NotBe(firstId);
     }
 
-    // ── transition backfill (doc/v4/04 §3) ───────────────────────────────────────
+    // ── transition backfill ───────────────────────────────────────
 
     [Fact]
     public async Task Backfill_RepairsLegacyMirrorRows_AndReportsDuplicates()

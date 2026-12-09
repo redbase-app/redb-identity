@@ -212,8 +212,8 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         // connection. The route transaction runs on the connection redb.Route caches on the exchange,
         // so the stores wrote OUTSIDE it (no atomicity), and the second connection then blocked on the
         // row locks the first one held while the first awaited the call that opened the second.
-        // Deadlock, cleared only by the 30s transaction timeout — doc/PERF_RULES.md, rule 1. Not a
-        // SQLite quirk: the rule is written about Npgsql; SQLite (single writer) only made it louder.
+        // Deadlock, cleared only by the 30s transaction timeout. Not a
+        // SQLite quirk: it happens on Npgsql as well; SQLite (single writer) only made it louder.
         //
         // HostRedbScope now binds IRedbService to the exchange's instance (see IdentityExchangeAccessor),
         // so the stores enlist in this transaction instead of fighting it. Same reason the addon
@@ -1108,6 +1108,28 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 .Cluster(true) // A5: leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
                 .Process(idempotencyCleanupProcessor)
                 .WireTap(IdentityEndpoints.Events, EventTapPool);
+        }
+
+        // ── Signing-key rotation timer ──
+
+        // 18e. Automatic rotation of the props signing-key store: a successor is minted ahead of the active
+        // key's NotAfter and published before it is used. Leader-only; the store's conditional write keeps one
+        // active key per kind even when two nodes run it at once (a leader change between ticks).
+        var rotation = _options.SigningKeyRotation;
+        if (_options.UsePropsSigningKeyStore && rotation.Enabled
+            && rotation.CheckInterval > TimeSpan.Zero && rotation.CheckInterval != Timeout.InfiniteTimeSpan)
+        {
+            var rotationProcessor = new SigningKeyRotationProcessor(
+                _sp.GetRequiredService<redb.Identity.Core.Keys.ISigningKeyStore>(),
+                _options,
+                _sp.GetRequiredService<ILoggerFactory>().CreateLogger<SigningKeyRotationProcessor>());
+
+            From(TimerDsl.Every("signing-key-rotation")
+                    .Period((int)Math.Min(rotation.CheckInterval.TotalMilliseconds, int.MaxValue))
+                    .Delay(60_000))
+                .RouteId("identity-signing-key-rotation")
+                .Cluster(true) // leader-only when Tsak.Cluster.Enabled=true; silently ignored in standalone
+                .Process(rotationProcessor);
         }
 
         // ── MFA OTP cleanup timer (B3) ──

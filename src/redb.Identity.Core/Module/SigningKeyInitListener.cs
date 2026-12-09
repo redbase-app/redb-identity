@@ -49,6 +49,15 @@ internal sealed class SigningKeyInitListener : IRouteLifecycleListener
             .GetRequiredService<ILoggerFactory>()
             .CreateLogger<SigningKeyInitListener>();
 
+        if (Health.IdentityHealthContributor.RotationWindowShortfall(options) is { } shortfall)
+        {
+            logger.LogWarning(
+                "redb.Identity: SigningKeyRotation.RotateBefore ({RotateBefore}) is shorter than the {Required} the token lifetimes need " +
+                "(longest token lifetime + 5 min skew + PublishAhead + CheckInterval); tokens issued in the last {Shortfall} before a " +
+                "rotation stop validating when the old key ends. Raise RotateBefore or leave it unset to derive it.",
+                shortfall.RotateBefore, shortfall.Required, shortfall.Required - shortfall.RotateBefore);
+        }
+
         // Cluster lock — duck-typed via reflection so redb.Identity.Core stays clean of a
         // compile-time reference to redb.Tsak.Core.Pro. Presence of the service indicates
         // Tsak:Cluster:Enabled=true. See IdentitySchemaInitListener (A6) for the reference

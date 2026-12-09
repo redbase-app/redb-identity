@@ -49,7 +49,7 @@ public class GrpcManagementRouteBuilder : RouteBuilder
     private const string TokensResource = "/api/v1/identity/tokens";
 
     /// <summary>
-    /// The five groups the plan named: 40 operations. Read or write is taken from the controller's own
+    /// The five groups the plan named: 41 operations. Read or write is taken from the controller's own
     /// HTTP verb, so the two transports cannot disagree about what mutates; the resource is the surface,
     /// so Core's scope table sees exactly what it sees for HTTP.
     /// <para>
@@ -73,6 +73,7 @@ public class GrpcManagementRouteBuilder : RouteBuilder
         new("Users", "Delete", "Users.Delete", UsersResource, Writes: true),
         new("Users", "ChangePassword", "Users.ChangePassword", UsersResource, Writes: true),
         new("Users", "AdminResetPassword", "Users.AdminResetPassword", UsersResource, Writes: true),
+        new("Users", "RemoveFederatedIdentity", "Users.RemoveFederatedIdentity", UsersResource, Writes: true),
 
         new("Applications", "List", "Applications.List", ApplicationsResource, Writes: false),
         new("Applications", "Get", "Applications.Get", ApplicationsResource, Writes: false),

@@ -28,11 +28,20 @@ namespace redb.Identity.Core.Module;
 internal sealed class IdentitySchemaInitListener : IRouteLifecycleListener
 {
     private readonly IServiceProvider _sp;
+    private readonly IdentityStartupGate _gate;
 
-    public IdentitySchemaInitListener(IServiceProvider sp) => _sp = sp;
+    /// <param name="sp">Identity's service provider.</param>
+    /// <param name="gate">Marked ready only when this step succeeds; the Identity start steps after it run only then.</param>
+    public IdentitySchemaInitListener(IServiceProvider sp, IdentityStartupGate gate)
+    {
+        _sp = sp;
+        _gate = gate;
+    }
 
     public async Task OnContextStarting(IRouteContext context, CancellationToken ct)
     {
+        _gate.SchemaStarting();
+
         await using var scope = _sp.CreateAsyncScope();
         var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
         var logger = scope.ServiceProvider
@@ -122,6 +131,7 @@ internal sealed class IdentitySchemaInitListener : IRouteLifecycleListener
             logger.LogInformation(
                 "redb.Identity: redb base schema ready ({Count} scheme types synced + CLR type registry populated)",
                 IdentitySchemaRegistry.Types.Count);
+            _gate.SchemaReadyNow();
         }
         finally
         {

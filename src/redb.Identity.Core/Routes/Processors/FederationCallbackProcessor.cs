@@ -215,6 +215,9 @@ internal sealed class FederationCallbackProcessor : IProcessor
                 ["error"] = "access_denied",
                 ["error_description"] = loginResult.ErrorMessage
             };
+
+            if (loginResult.IsExternalAccountRefused)
+                SetAccountRefusedAudit(exchange, loginResult, timeProvider);
             return;
         }
 
@@ -249,6 +252,22 @@ internal sealed class FederationCallbackProcessor : IProcessor
             UserId = loginResult.UserId,
             Username = loginResult.Username,
             ProviderId = state.ProviderId,
+            Timestamp = timeProvider.GetUtcNow()
+        };
+    }
+
+    /// <summary>
+    /// Audit for <see cref="LoginResult.IsExternalAccountRefused"/>, on the federation callback and
+    /// on the interactive login route. The response itself stays the neutral access_denied.
+    /// </summary>
+    internal static void SetAccountRefusedAudit(IExchange exchange, LoginResult result, TimeProvider timeProvider)
+    {
+        exchange.Properties["identity-event-type"] = IdentityAuditEventIds.ExternalAccountMatchRefused;
+        exchange.Properties["identity-event-data"] = new
+        {
+            UserId = result.ConflictUserId,
+            ProviderId = result.ConflictProviderId,
+            ExternalSub = result.ConflictExternalSub,
             Timestamp = timeProvider.GetUtcNow()
         };
     }

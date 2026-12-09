@@ -13,7 +13,9 @@ namespace redb.Identity.Core.Security;
 /// <para>
 /// Encoded hash format (PHC string, compatible with libargon2 / other implementations):
 /// <c>$argon2id$v=19$m={memoryKb},t={iterations},p={parallelism}$&lt;base64-salt&gt;$&lt;base64-hash&gt;</c>.
-/// Base64 is unpadded (RFC 7693 §3.5) to match the de-facto PHC format.
+/// Argon2id is RFC 9106 (version 0x13, written as v=19); the defaults below are its second recommended option (§4).
+/// The PHC string format is not an RFC: salt and hash use the base64 alphabet of RFC 4648 §4 without the "=" padding,
+/// which RFC 4648 §3.2 lets a referring specification omit.
 /// </para>
 /// <para>
 /// Defaults: memory=65536 KiB (64 MiB), iterations=3, parallelism=4, salt=16 bytes, hash=32 bytes.

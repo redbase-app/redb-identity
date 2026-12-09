@@ -130,18 +130,12 @@ public sealed class GitHubFederatedAuthProvider : IFederatedAuthProvider
         if (profile is null || profile.id <= 0)
             return ExternalAuthResult.Failed("GitHub /user returned no usable profile.");
 
-        // 3. Resolve verified primary email (profile.email may be null when private).
-        string? email = profile.email;
-        if (string.IsNullOrEmpty(email))
-        {
-            var emails = await GetJsonAsync<GitHubEmail[]>(http, EmailsEndpoint, token.access_token, ct)
-                .ConfigureAwait(false);
-            email = emails?
-                .Where(e => e is { verified: true })
-                .OrderByDescending(e => e.primary)
-                .Select(e => e.email)
-                .FirstOrDefault();
-        }
+        // 3. Resolve a verified e-mail. The profile e-mail (null when private) is used only when
+        //    /user/emails lists it as verified; otherwise the primary verified address, otherwise
+        //    any verified one. No verified address: no e-mail at all.
+        var emails = await GetJsonAsync<GitHubEmail[]>(http, EmailsEndpoint, token.access_token, ct)
+            .ConfigureAwait(false);
+        var email = SelectVerifiedEmail(profile.email, emails);
 
         var displayName = !string.IsNullOrWhiteSpace(profile.name) ? profile.name : profile.login;
 
@@ -153,7 +147,24 @@ public sealed class GitHubFederatedAuthProvider : IFederatedAuthProvider
             {
                 ["github:login"] = profile.login ?? string.Empty,
                 ["github:id"] = profile.id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            });
+            })
+            .WithEmailVerified(email is null ? null : true);
+    }
+
+    /// <summary>
+    /// The e-mail GitHub lists as verified: the profile e-mail when it is among the verified ones,
+    /// else the primary verified address, else any verified one; <c>null</c> when none is verified
+    /// or the list could not be read.
+    /// </summary>
+    internal static string? SelectVerifiedEmail(string? profileEmail, IReadOnlyCollection<GitHubEmail>? emails)
+    {
+        var verified = emails?.Where(e => e is { verified: true } && !string.IsNullOrEmpty(e.email)).ToList();
+        if (verified is not { Count: > 0 })
+            return null;
+        if (!string.IsNullOrEmpty(profileEmail)
+            && verified.FirstOrDefault(e => string.Equals(e.email, profileEmail, StringComparison.OrdinalIgnoreCase)) is { } listed)
+            return listed.email;
+        return verified.OrderByDescending(e => e.primary).First().email;
     }
 
     private static async Task<T?> GetJsonAsync<T>(HttpClient http, string url, string accessToken, CancellationToken ct)
@@ -205,7 +216,7 @@ public sealed class GitHubFederatedAuthProvider : IFederatedAuthProvider
         public string? email { get; set; }
     }
 
-    private sealed class GitHubEmail
+    internal sealed class GitHubEmail
     {
         public string email { get; set; } = string.Empty;
         public bool primary { get; set; }

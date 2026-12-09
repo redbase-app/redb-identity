@@ -10,6 +10,10 @@ namespace redb.Identity.Management.Controllers;
 /// Forwards to <c>direct-vm://identity-manage-federation-providers</c>. Client secrets
 /// are encrypted at rest via DataProtection (purpose
 /// <c>redb.identity.federation-provider-secret</c>) and never returned in responses.
+/// <para>
+/// The stored providers are a catalogue, not the sign-in list: sign-in, discovery and the login page use
+/// the providers of the configuration (<c>Identity:FederationProviders</c>) only.
+/// </para>
 /// </summary>
 [Route("federation-providers")]
 public class FederationProvidersController : IdentityControllerBase

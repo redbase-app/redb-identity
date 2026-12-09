@@ -102,7 +102,7 @@ public static class IdentityRouteContextExtensions
     /// the one enlisted into the route-level ambient transaction (<c>.Transacted()</c>) — instead of
     /// opening a second connection of its own. Without the seed, everything inside the child
     /// container (including every OpenIddict store) writes outside the route transaction, and, worse,
-    /// deadlocks against it. See <c>doc/PERF_RULES.md</c> rule 1.
+    /// deadlocks against it.
     /// </para>
     /// <para>
     /// Best-effort by design: fixtures and single-SP hosts may not register the accessor at all, and

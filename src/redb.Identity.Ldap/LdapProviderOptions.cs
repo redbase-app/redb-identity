@@ -11,6 +11,20 @@ public sealed class LdapProviderOptions : LdapConnectionSettings
     /// <summary>Priority in the external provider chain (lower = tried first). Default: 100.</summary>
     public int Priority { get; set; } = 100;
 
+    /// <summary>
+    /// Provider names of LDAP sync routes whose accounts this provider signs in to: an account
+    /// created by such a sync is accepted when its stored external id equals the one this
+    /// provider reads. Compared exactly. <c>null</c> (default) means <c>["ldap-sync"]</c>, the
+    /// default <see cref="LdapSyncOptions.ProviderName"/>; an empty array accepts none.
+    /// </summary>
+    public string[]? AcceptSyncProviderNames { get; set; }
+
+    /// <summary><see cref="AcceptSyncProviderNames"/> with its default applied.</summary>
+    public IReadOnlyCollection<string> EffectiveAcceptSyncProviderNames =>
+        AcceptSyncProviderNames ?? DefaultAcceptSyncProviderNames;
+
+    private static readonly string[] DefaultAcceptSyncProviderNames = ["ldap-sync"];
+
     // ── User search ──
 
     /// <summary>Base DN for user search, e.g. "ou=users,dc=example,dc=com".</summary>

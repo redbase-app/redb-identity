@@ -49,6 +49,7 @@ service Users {
   rpc Delete (ManagementRequest) returns (ManagementResponse);
   rpc ChangePassword (ManagementRequest) returns (ManagementResponse);
   rpc AdminResetPassword (ManagementRequest) returns (ManagementResponse);
+  rpc RemoveFederatedIdentity (ManagementRequest) returns (ManagementResponse);
 }
 
 // ── applications ─────────────────────────────────────────

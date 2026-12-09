@@ -50,6 +50,6 @@ public sealed class FakeFederatedAuthProvider : IFederatedAuthProvider
             displayName: $"FakeUser {code}",
             email: $"fake-{code}@test.com",
             givenName: "Fake",
-            familyName: "User"));
+            familyName: "User").WithEmailVerified(true));
     }
 }

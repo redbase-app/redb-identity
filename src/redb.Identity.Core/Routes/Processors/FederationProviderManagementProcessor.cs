@@ -22,10 +22,11 @@ namespace redb.Identity.Core.Routes.Processors;
 /// at rest via <see cref="FederationProviderSecretProtector"/> and never returned in
 /// responses (only <see cref="FederationProviderResponse.HasSecret"/> is exposed).
 /// <para>
-/// PROPS-stored providers complement (and override) the
-/// <c>RedbIdentityOptions.FederationProviders</c> list loaded from <c>appsettings.json</c>:
-/// runtime resolution prefers PROPS when both define the same <c>ProviderId</c>, so existing
-/// deployments keep working until they migrate to the database.
+/// The stored list is a catalogue: the server does not sign anyone in through it. Sign-in, the
+/// discovery document's <c>federation_providers</c>, the login page and the public provider list
+/// take their providers from configuration only (<c>RedbIdentityOptions.FederationProviders</c>,
+/// <c>Identity:FederationProviders</c>), read at start. A provider created here, enabled or not, is
+/// answered "Unknown federation provider" at <c>/connect/external-login</c>.
 /// </para>
 /// </summary>
 internal sealed class FederationProviderManagementProcessor : IProcessor

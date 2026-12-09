@@ -100,84 +100,95 @@ public static class InitRoute
 
         // Initialize redb base schema BEFORE any route starts processing exchanges.
         // Per-Props schemas register lazily on first Query/Save.
-        context.AddLifecycleListener(new IdentitySchemaInitListener(identitySp));
+        //
+        // The context runs every start listener even after one fails and reports the failures at
+        // the end. So each Identity start step below is gated on the schema step: when redb refuses
+        // the database (a module older than the package with AutoApplyDatabaseUpgrades=false, or a
+        // newer module that does not serve this package), Identity creates no index, no table and
+        // no seed row on it, and logs one line per skipped step.
+        var startupGate = new IdentityStartupGate();
+        var gateLogger = identitySp.GetRequiredService<ILoggerFactory>().CreateLogger<IdentityStartupGate>();
+        IRouteLifecycleListener Gated(IRouteLifecycleListener listener) =>
+            new SchemaGatedListener(listener, startupGate, gateLogger);
+
+        context.AddLifecycleListener(new IdentitySchemaInitListener(identitySp, startupGate));
 
         // After the base schema is live, create per-scheme partial unique indexes that
         // close TOCTOU races in check-then-save paths (ClientId, Scope.Name, MFA user,
         // idempotency keys, OIDC-extension user). Registered AFTER the schema listener
         // so it can look up scheme ids against an already-bootstrapped database.
-        context.AddLifecycleListener(new IdentityUniqueIndexesInitListener(identitySp));
+        context.AddLifecycleListener(Gated(new IdentityUniqueIndexesInitListener(identitySp)));
 
-        // V4-UNIQUE transition backfill (doc/v4/04 §3): copy the value_string mirrors of pre-V4
+        // V4-UNIQUE transition backfill: copy the value_string mirrors of pre-V4
         // rows into Props so [RedbUnique] keys exist for them and GetByUniqueAsync sees legacy
         // data. Idempotent, with a convergence flag. MUST run before the seed listeners - they
         // look up by unique key and would otherwise recreate legacy-seeded rows.
-        context.AddLifecycleListener(new V4UniqueBackfillListener(identitySp));
+        context.AddLifecycleListener(Gated(new V4UniqueBackfillListener(identitySp)));
 
         // Group names are unique (GroupNames.Key in ValueUnique). Groups created before that have
         // no key; this gives them one at every start and logs the ones whose name is taken.
-        context.AddLifecycleListener(new GroupNameKeyListener(identitySp));
+        context.AddLifecycleListener(Gated(new GroupNameKeyListener(identitySp)));
 
         // R1: audit log relational table — flat schema for the
         // `identity_audit_log` table that backs /api/v1/identity/audit and
         // the user-detail Audit tab. Idempotent CREATE IF NOT EXISTS per
         // dialect (Postgres / MSSQL / SQLite) shipped as embedded DDL.
-        context.AddLifecycleListener(new IdentityAuditLogTableInitListener(identitySp));
+        context.AddLifecycleListener(Gated(new IdentityAuditLogTableInitListener(identitySp)));
 
         // The delivery outbox (identity_delivery_outbox): webhook deliveries are enqueued there by
         // the events route and sent by the delivery worker.
-        context.AddLifecycleListener(new IdentityDeliveryOutboxInitListener(identitySp));
+        context.AddLifecycleListener(Gated(new IdentityDeliveryOutboxInitListener(identitySp)));
 
         // B.3: seed the canonical built-in roles (system / everyone / admin /
         // impersonator) so /admin/roles isn't empty on a fresh install.
         // Idempotent — skips existing rows by name+audience.
-        context.AddLifecycleListener(new SeedSystemRolesListener(identitySp));
+        context.AddLifecycleListener(Gated(new SeedSystemRolesListener(identitySp)));
 
         // B.3: seed the IdentityScopes catalogue so the role-permissions
         // picker can find / attach built-in admin scopes
         // (identity:users.manage, identity:applications.manage, …). Idempotent.
-        context.AddLifecycleListener(new SeedSystemScopesListener(identitySp));
+        context.AddLifecycleListener(Gated(new SeedSystemScopesListener(identitySp)));
 
         // B.3 backfill: mirror bootstrap admin-group members into the admin
         // role for installs created BEFORE the system-roles registry landed.
         // Idempotent. Runs after SeedSystemRolesListener so it sees the role.
-        context.AddLifecycleListener(new BootstrapAdminBackfillListener(identitySp));
+        context.AddLifecycleListener(Gated(new BootstrapAdminBackfillListener(identitySp)));
 
         // B.3 SQL-seed bridge: assign the canonical SeedAdmin user to the
         // admin system role directly. Without this, installs that never
         // call /internal/bootstrap-admin leave the admin role empty.
-        context.AddLifecycleListener(new SeedAdminRoleAssignmentListener(identitySp,
-            identitySp.GetRequiredService<IOptions<RedbIdentityOptions>>()));
+        context.AddLifecycleListener(Gated(new SeedAdminRoleAssignmentListener(identitySp,
+            identitySp.GetRequiredService<IOptions<RedbIdentityOptions>>())));
 
         // Administrative scopes reach a user only through a role that carries them
         // (RestrictAdminScopesByRoleHandler). Installs that predate that gate have an admin role
         // with no scopes attached, which would refuse the only administrator. Attach the management
         // scope when - and only when - the role carries none. Runs after the role and scope
         // seeders so both sides exist. Idempotent.
-        context.AddLifecycleListener(new SeedAdminRoleScopesListener(identitySp,
-            identitySp.GetRequiredService<IOptions<RedbIdentityOptions>>()));
+        context.AddLifecycleListener(Gated(new SeedAdminRoleScopesListener(identitySp,
+            identitySp.GetRequiredService<IOptions<RedbIdentityOptions>>())));
 
         // Seed the DataProtection key-ring snapshot BEFORE the HTTP facade serves the
         // first request — prevents Protect/Unprotect from racing against an empty
         // in-memory ring.
-        context.AddLifecycleListener(new RedbXmlRepositoryInitListener(identitySp));
+        context.AddLifecycleListener(Gated(new RedbXmlRepositoryInitListener(identitySp)));
 
         // A3: seed the PROPS signing / encryption key store AFTER the DataProtection key
         // ring has been loaded (PROPS rows store DataProtection-encrypted PEMs). No-op
         // when RedbIdentityOptions.UsePropsSigningKeyStore=false.
-        context.AddLifecycleListener(new SigningKeyInitListener(identitySp));
+        context.AddLifecycleListener(Gated(new SigningKeyInitListener(identitySp)));
 
         // Default-credential seeders. Both run on every cold-start AND every hot-reload
         // (Tsak invokes OnContextStarting for the listeners on each module init), are
         // fully idempotent, and never fail host startup. Order matters: schema must be
         // live before either runs (admin password write → _users; OIDC client write →
         // OpenIddict PROPS tables), so they are appended LAST in the listener chain.
-        context.AddLifecycleListener(
-            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedAdminPasswordHostedService>());
-        context.AddLifecycleListener(
-            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedWebClientHostedService>());
-        context.AddLifecycleListener(
-            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedBackchannelClientHostedService>());
+        context.AddLifecycleListener(Gated(
+            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedAdminPasswordHostedService>()));
+        context.AddLifecycleListener(Gated(
+            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedWebClientHostedService>()));
+        context.AddLifecycleListener(Gated(
+            identitySp.GetRequiredService<redb.Identity.Core.Services.SeedBackchannelClientHostedService>()));
 
         // C1: When the Redis-backed rate-limit store is enabled, register the redis
         // component once (idempotent — overwrites by scheme key) so other parts of the

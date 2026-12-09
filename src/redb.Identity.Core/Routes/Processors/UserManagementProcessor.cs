@@ -66,6 +66,9 @@ internal sealed class UserManagementProcessor : IProcessor
             case "admin-reset-password":
                 await AdminResetPassword(redb, exchange, ct);
                 break;
+            case "remove-federated-identity":
+                await RemoveFederatedIdentity(redb, exchange);
+                break;
             default:
                 exchange.Out ??= new redb.Route.Core.Message();
                 exchange.Out.Body = new ErrorResponse { Error = "invalid_operation", ErrorDescription = $"Unknown operation: {operation}" };
@@ -585,6 +588,78 @@ internal sealed class UserManagementProcessor : IProcessor
         };
     }
 
+    /// <summary>
+    /// Administrator removes a user's links to one provider's external identities: every
+    /// <see cref="FederatedIdentityProps"/> row of that provider and the external id stored for it in
+    /// <see cref="UserProps.ExternalIdentities"/>, both matched case-insensitively as the owner's own
+    /// unlink matches the link. An account found by an external sign-in only through these is then
+    /// no longer that identity's. No last-sign-in-method guard; sessions are not ended here.
+    /// </summary>
+    private static async Task RemoveFederatedIdentity(IRedbService redb, IExchange exchange)
+    {
+        if (exchange.In.Body is not IDictionary<string, object?> dict
+            || !dict.TryGetValue("id", out var idVal) || idVal is null
+            || !long.TryParse(idVal.ToString(), out var id) || id <= 0)
+        {
+            SetError(exchange, "validation_error", "Id is required");
+            return;
+        }
+        var providerId = dict.TryGetValue("providerId", out var p) ? p?.ToString() : null;
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            SetError(exchange, "validation_error", "ProviderId is required");
+            return;
+        }
+
+        var coreUser = await redb.UserProvider.GetUserByIdAsync(id);
+        if (coreUser is null)
+        {
+            SetError(exchange, "not_found", $"User {id} not found");
+            return;
+        }
+
+        var links = (await redb.Query<FederatedIdentityProps>()
+                .WhereRedb(o => o.Key == id)
+                .ToListAsync())
+            .Where(o => string.Equals(o.Props.ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var link in links)
+            await redb.DeleteAsync(link);
+
+        var storedRemoved = 0;
+        var oidcObj = await LoadOidcProps(redb, id);
+        if (oidcObj?.Props.ExternalIdentities is { } map)
+        {
+            foreach (var key in map.Keys
+                         .Where(k => string.Equals(k, providerId, StringComparison.OrdinalIgnoreCase))
+                         .ToList())
+            {
+                map.Remove(key);
+                storedRemoved++;
+            }
+            if (storedRemoved > 0)
+                await redb.SaveAsync(oidcObj);
+        }
+
+        if (links.Count == 0 && storedRemoved == 0)
+        {
+            SetError(exchange, "not_found", $"User {id} has no federated identity from provider '{providerId}'");
+            return;
+        }
+
+        exchange.Out ??= new redb.Route.Core.Message();
+        exchange.Out.Body = new redb.Identity.Contracts.Federation.FederatedIdentityUnlinkedResponse { ProviderId = providerId };
+
+        exchange.Properties["identity-event-type"] = IdentityAuditEventIds.FederatedIdentityUnlinked;
+        exchange.Properties["identity-event-data"] = new
+        {
+            UserId = id,
+            ProviderId = providerId,
+            LinksRemoved = links.Count,
+            SelfService = false,
+        };
+    }
+
     // --- Helpers ---
 
     private static async Task<RedbObject<UserProps>?> LoadOidcProps(IRedbService redb, long userId)
@@ -599,7 +674,7 @@ internal sealed class UserManagementProcessor : IProcessor
     /// single round-trip. Returns a dictionary keyed by <c>RedbObject.key</c> (which equals
     /// <c>_users._id</c>); missing keys mean the user has no OIDC props row yet (legacy
     /// users — caller handles as <c>null</c>). The list endpoints used to fire one
-    /// <see cref="LoadOidcProps"/> per user (rule #3 in PERF_RULES.md — silent N+1) which
+    /// <see cref="LoadOidcProps"/> per user (a silent N+1) which
     /// scaled as <c>O(users) × DB round-trip</c>; this collapses it to one query.
     /// </summary>
     private static async Task<Dictionary<long, RedbObject<UserProps>>> LoadOidcPropsBatchAsync(

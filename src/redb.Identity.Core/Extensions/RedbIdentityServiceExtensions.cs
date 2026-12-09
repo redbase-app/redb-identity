@@ -90,6 +90,20 @@ public static class RedbIdentityServiceExtensions
                 "and applies only when both are present. Remove it, or configure the second source.");
         }
 
+        // A rotation window that does not fit inside a key's lifetime makes every key due the moment it is
+        // minted: the job would rotate on every tick. That can never be intended, so it is refused here. A
+        // window too short for the token lifetimes is only warned about (SigningKeyInitListener, health).
+        var rotation = options.SigningKeyRotation;
+        if (options.UsePropsSigningKeyStore && rotation.Enabled
+            && rotation.KeyLifetime <= rotation.EffectiveRotateBefore(options) + rotation.PublishAhead)
+        {
+            throw new InvalidOperationException(
+                "redb.Identity: SigningKeyRotation.KeyLifetime (" + rotation.KeyLifetime + ") must be longer than " +
+                "RotateBefore (" + rotation.EffectiveRotateBefore(options) + (rotation.RotateBefore is null ? ", derived from the token lifetimes" : "") +
+                ") + PublishAhead (" + rotation.PublishAhead + "); otherwise every key is due for rotation as soon " +
+                "as it is minted. Lengthen KeyLifetime or shorten RotateBefore / PublishAhead.");
+        }
+
         // Ensure TimeProvider is registered for non-tpkg DI paths (IdentityModuleHost
         // already registers it explicitly; this covers direct AddRedbIdentityServer use).
         services.TryAddSingleton(TimeProvider.System);
@@ -145,12 +159,14 @@ public static class RedbIdentityServiceExtensions
             {
                 server.SetIssuer(options.Issuer);
 
-                // Endpoint URIs (relative — OpenIddict resolves against issuer)
+                // Endpoint URIs (relative, resolved against the issuer). The route decides which OpenIddict endpoint
+                // runs; these paths only go into the discovery document, so each must be the path the HTTP
+                // facade listens on (HttpFacadeRouteBuilder), or a client that reads discovery calls nothing.
                 server.SetTokenEndpointUris("/connect/token");
                 server.SetAuthorizationEndpointUris("/connect/authorize");
                 server.SetUserInfoEndpointUris("/connect/userinfo");
                 server.SetIntrospectionEndpointUris("/connect/introspect");
-                server.SetRevocationEndpointUris("/connect/revoke");
+                server.SetRevocationEndpointUris("/connect/revocation");
                 server.SetConfigurationEndpointUris("/.well-known/openid-configuration");
                 server.SetJsonWebKeySetEndpointUris("/.well-known/jwks");
 
@@ -609,8 +625,9 @@ public static class RedbIdentityServiceExtensions
 
         // N-4 (Session C): default inline e-mail template registry. Hosts MAY replace
         // this with their own branded templates by registering an IEmailTemplateRegistry
-        // singleton BEFORE calling AddRedbIdentityServer. The default ships English +
-        // Russian copy for the "password-reset" template.
+        // singleton BEFORE calling AddRedbIdentityServer. The default ships English
+        // copy of the four templates (password-reset, email-verification, change-email, mfa-code);
+        // any other locale falls back to it.
         services.TryAddSingleton<IEmailTemplateRegistry, InlineEmailTemplateRegistry>();
         // N-4: e-mail dispatch channel is INTENTIONALLY not registered by default.
         // Production hosts must register a concrete IEmailNotificationChannel (SMTP /
@@ -804,6 +821,7 @@ public static class RedbIdentityServiceExtensions
         // is gated by the option.
         builder.Services.TryAddSingleton<redb.Identity.Core.Keys.ISigningKeyStore,
                                         redb.Identity.Core.Keys.PropsSigningKeyStore>();
+        builder.Services.TryAddSingleton<redb.Identity.Core.Keys.SigningKeyWindowWatch>();
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<
             IPostConfigureOptions<OpenIddictServerOptions>,
             redb.Identity.Core.Keys.PropsSigningKeyStoreOpenIddictPostConfigure>());

@@ -14,6 +14,14 @@ public interface IExternalUserProvider
     int Priority { get; }
 
     /// <summary>
+    /// Names of sync providers whose accounts this provider may sign in to. A sign-in uses an
+    /// existing local account only when the account is this external identity's own: linked to
+    /// it, or carrying its external id under <see cref="ProviderName"/> or under one of these
+    /// names. Compared exactly. Default: none.
+    /// </summary>
+    IReadOnlyCollection<string> AcceptedSyncProviderNames => Array.Empty<string>();
+
+    /// <summary>
     /// Attempts to authenticate <paramref name="username"/> / <paramref name="password"/>
     /// against the external system.
     /// Returns <c>null</c> if this provider does not handle the given user (next provider is tried).
@@ -54,6 +62,43 @@ public sealed class ExternalAuthResult
 
     /// <summary>Error message for failed authentication.</summary>
     public string? ErrorMessage { get; private init; }
+
+    /// <summary>
+    /// Whether the external system vouches for <see cref="Email"/>: <c>true</c> when it says the
+    /// address is verified, <c>false</c> when it says it is not, <c>null</c> when it says nothing.
+    /// A federation sign-in uses <see cref="Email"/> as the account's login and e-mail only when this
+    /// is <c>true</c>; password providers (<see cref="IExternalUserProvider"/>) are not affected.
+    /// </summary>
+    public bool? EmailVerified { get; private init; }
+
+    /// <summary>
+    /// Whether the external system vouches for <see cref="Phone"/>, with the same meaning as
+    /// <see cref="EmailVerified"/>. A federation sign-in stores <see cref="Phone"/> either way but marks it
+    /// verified only when this is <c>true</c>; password providers (<see cref="IExternalUserProvider"/>) are
+    /// not affected.
+    /// </summary>
+    public bool? PhoneNumberVerified { get; private init; }
+
+    /// <summary>A copy of this result with <see cref="EmailVerified"/> set.</summary>
+    public ExternalAuthResult WithEmailVerified(bool? emailVerified) => Copy(emailVerified, PhoneNumberVerified);
+
+    /// <summary>A copy of this result with <see cref="PhoneNumberVerified"/> set.</summary>
+    public ExternalAuthResult WithPhoneNumberVerified(bool? phoneNumberVerified) => Copy(EmailVerified, phoneNumberVerified);
+
+    private ExternalAuthResult Copy(bool? emailVerified, bool? phoneNumberVerified) => new()
+    {
+        Succeeded = Succeeded,
+        ExternalId = ExternalId,
+        DisplayName = DisplayName,
+        Email = Email,
+        Phone = Phone,
+        GivenName = GivenName,
+        FamilyName = FamilyName,
+        AdditionalClaims = AdditionalClaims,
+        ErrorMessage = ErrorMessage,
+        EmailVerified = emailVerified,
+        PhoneNumberVerified = phoneNumberVerified
+    };
 
     public static ExternalAuthResult Success(
         string externalId,

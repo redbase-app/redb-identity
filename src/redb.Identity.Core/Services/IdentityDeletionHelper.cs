@@ -11,11 +11,18 @@ namespace redb.Identity.Core.Services;
 /// <summary>
 /// Identity-wide deletion pattern.
 /// <para>
-/// Identity NEVER hard-deletes via <c>redb.DeleteAsync</c> directly. Hard-deletes
-/// cascade through the <c>_values</c> PROPS table (an unbounded fan-out for objects
-/// with many properties / descendants — User, Application, Authorization, etc.),
-/// running synchronously inside the request and able to time out the foreground
-/// connection.
+/// Objects that can carry many properties or descendants (User, Application,
+/// Authorization, Group, etc.) are deleted through this helper, not through
+/// <c>redb.DeleteAsync</c>. A hard delete cascades through the <c>_values</c> PROPS
+/// table (an unbounded fan-out for such objects), running synchronously inside the
+/// request and able to time out the foreground connection.
+/// </para>
+/// <para>
+/// Exceptions: a few single small objects are hard-deleted with <c>redb.DeleteAsync</c>
+/// directly — roles and their user, group and scope assignments (<c>RoleService</c>),
+/// claim definitions, federated identity links (<c>LoginService</c>,
+/// <c>MeFederatedIdentitiesProcessor</c>) and webhook subscriptions
+/// (<c>WebhookSubscriptionService</c>). Their fan-out is a handful of rows.
 /// </para>
 /// <para>
 /// Strategy: mark here, purge there.

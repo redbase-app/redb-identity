@@ -52,15 +52,18 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
 {
     private readonly ISigningKeyStore _store;
     private readonly IOptions<RedbIdentityOptions> _options;
+    private readonly SigningKeyWindowWatch _watch;
     private readonly ILogger<PropsSigningKeyStoreOpenIddictPostConfigure> _logger;
 
     public PropsSigningKeyStoreOpenIddictPostConfigure(
         ISigningKeyStore store,
         IOptions<RedbIdentityOptions> options,
+        SigningKeyWindowWatch watch,
         ILogger<PropsSigningKeyStoreOpenIddictPostConfigure> logger)
     {
         _store = store;
         _options = options;
+        _watch = watch;
         _logger = logger;
     }
 
@@ -68,21 +71,55 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
     {
         if (!_options.Value.UsePropsSigningKeyStore) return;
 
-        // The working set: NotAfter > now is the store's own server-side filter; NotBefore <= now keeps a key
-        // scheduled for the future out until its time. Retired keys (NotAfter = the moment of retirement)
-        // are not in this set, and nothing below reaches for them.
+        // The store's set: every key whose NotAfter is still ahead (the store's own server-side filter).
+        // Retired keys (NotAfter = the moment of retirement) are not in it, and nothing below reaches for them.
+        var stored = ReadStoreSet();
+
+        // A kind with no active key left - its active key lapsed while the node was up: mint its successor
+        // before the options are built, as the module start does. A successor the rotation job published ahead
+        // of use is active and counts. Only for a kind this node can already read keys of - an empty store is
+        // SigningKeyInitListener's to bootstrap, after the DataProtection key ring has been loaded.
+        var healed = false;
+        foreach (var kind in new[] { "signing", "encryption" })
+        {
+            if (stored.Any(m => m.IsActive && string.Equals(m.KeyKind, kind, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var known = _store.ListAllIncludingRetiredAsync().GetAwaiter().GetResult()
+                .Any(m => string.Equals(m.KeyKind, kind, StringComparison.OrdinalIgnoreCase));
+            if (!known)
+                continue;
+            _store.EnsureBootstrappedAsync(kind).GetAwaiter().GetResult();
+            healed = true;
+        }
+        if (healed)
+            stored = ReadStoreSet();
+
+        // The working set signs, encrypts, validates and decrypts; a key still ahead of its NotBefore (a
+        // successor published ahead of use) only validates and decrypts until then - it goes to the end of
+        // the lists below, where OpenIddict never picks it for minting.
         var now = DateTimeOffset.UtcNow;
-        var inWindow = _store.GetAllAsync().GetAwaiter().GetResult()
-            .Where(m => m.NotBefore <= now)
-            .ToImmutableArray();
+        var inWindow = stored.Where(m => m.NotBefore <= now).ToImmutableArray();
+        var ahead = stored.Where(m => m.NotBefore > now).ToImmutableArray();
+
+        // The next key moment ends this build: the first key to leave its window, or the first successor to
+        // enter it. With automatic rotation on, the watch also re-checks the stored set in between.
+        var moments = inWindow.Select(m => m.NotAfter).Concat(ahead.Select(m => m.NotBefore)).ToList();
+        if (moments.Count > 0)
+        {
+            var rotation = _options.Value.SigningKeyRotation;
+            _watch.Arm(
+                moments.Min(),
+                stored.Select(m => m.Kid).ToHashSet(StringComparer.Ordinal),
+                rotation.Enabled ? rotation.RecheckInterval : null);
+        }
 
         if (!inWindow.Any(m => string.Equals(m.KeyKind, "signing", StringComparison.OrdinalIgnoreCase)))
         {
             _logger.LogWarning(
                 "redb.Identity: PROPS signing-key store has no in-window signing key at OpenIddict post-configure time. " +
-                "OpenIddict will reject token-mint requests. SigningKeyInitListener should mint a fresh one " +
-                "on first context start; if you see this in steady state, every signing key has been retired " +
-                "and rotate must be called before clients can authenticate.");
+                "OpenIddict will reject token-mint requests. SigningKeyInitListener mints the first one on " +
+                "context start and a lapsed one is replaced here; if you see this in steady state, this node " +
+                "cannot decrypt the stored keys (check the DataProtection key ring and master key).");
         }
 
         var existingSigningKids = new HashSet<string>(
@@ -131,6 +168,29 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
             }
         }
 
+        // Successors published ahead of use: trusted for validation and decryption on this node before any node
+        // signs or encrypts with them, never picked for minting because they come last.
+        foreach (var m in ahead.OrderBy(m => m.NotBefore))
+        {
+            if (string.Equals(m.KeyKind, "signing", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!existingSigningKids.Add(m.Kid)) continue;
+                options.SigningCredentials.Add(new SigningCredentials(m.SecurityKey, m.Algorithm)
+                {
+                    Key = { KeyId = m.Kid },
+                });
+            }
+            else if (string.Equals(m.KeyKind, "encryption", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!existingEncryptionKids.Add(m.Kid)) continue;
+                options.EncryptionCredentials.Add(new EncryptingCredentials(
+                    m.SecurityKey, m.Algorithm, SecurityAlgorithms.Aes256CbcHmacSha512)
+                {
+                    Key = { KeyId = m.Kid },
+                });
+            }
+        }
+
         // The validation parameters are the credentials, seen as keys. A deferred projection over the live
         // lists, not a copy: a credential a later configurer adds is trusted too, and there is no second list
         // that could drift from the first. OpenIddict's own post-configure writes these two lines as well;
@@ -143,4 +203,6 @@ internal sealed class PropsSigningKeyStoreOpenIddictPostConfigure
             options.SigningCredentials.Count, options.EncryptionCredentials.Count,
             inWindow.FirstOrDefault(x => x.IsActive && x.KeyKind == "signing")?.Kid ?? "(none)");
     }
+
+    private ImmutableArray<SigningKeyMaterial> ReadStoreSet() => _store.GetAllAsync().GetAwaiter().GetResult();
 }

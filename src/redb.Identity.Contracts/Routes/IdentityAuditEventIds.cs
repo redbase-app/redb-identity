@@ -145,6 +145,8 @@ public static class IdentityAuditEventIds
     public const string FederatedIdentityUnlinked = "FederatedIdentityUnlinked";
     /// <summary>H8 (DoD §4 gap (c)): federated callback rejected because the external email matched an existing local user without an explicit link.</summary>
     public const string FederatedEmailConflict = "FederatedEmailConflict";
+    /// <summary>An external sign-in met a local user with its login that is not linked to that external identity; refused, the user untouched.</summary>
+    public const string ExternalAccountMatchRefused = "ExternalAccountMatchRefused";
     /// <summary>H8 (DoD §4 gap (e)): an admin created/updated/deleted an PROPS-stored federation provider.</summary>
     public const string FederationProviderCreated = "FederationProviderCreated";
     public const string FederationProviderUpdated = "FederationProviderUpdated";
@@ -257,6 +259,7 @@ public static class IdentityAuditEventIds
             => IdentityAuditCategories.Admin,
         FederationChallengeInitiated or FederationStateValidationFailed or FederatedUserLoggedIn
             or FederatedIdentityLinked or FederatedIdentityUnlinked or FederatedEmailConflict
+            or ExternalAccountMatchRefused
             => IdentityAuditCategories.Federation,
         MfaEnrolled or MfaDisabled or MfaChallengeIssued or MfaVerifyFailed or MfaRecoveryCodeUsed
             or MfaRecoveryCodesDownloaded
