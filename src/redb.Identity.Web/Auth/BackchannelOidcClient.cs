@@ -814,7 +814,7 @@ public sealed class BackchannelOidcClient
         {
             // Host's ConsentPageProcessors.PrepareConsentBody expects snake_case
             // field names; user_id is derived from the attached session cookie
-            // (ReadSessionCookie → SessionUserIdHeader), not from this form.
+            // (ReadSessionCookie → SessionUserIdProperty), not from this form.
             new("client_id", inflight.ClientId),
             new("scopes", string.Join(' ', inflight.Scopes)),
             new("decision", "allow"),

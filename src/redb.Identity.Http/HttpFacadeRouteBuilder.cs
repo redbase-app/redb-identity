@@ -45,12 +45,12 @@ public class HttpFacadeRouteBuilder : RouteBuilder
     private readonly Contracts.Mfa.IMfaStateInspector? _mfaStateInspector;
     private readonly IRegisteredClientOriginRegistry? _originRegistry;
 
-    // URI scheme and shared TLS query parameters applied to EVERY endpoint below. When
-    // IdentityTransport:Http:Ssl is true these become "https" + "&ssl=true&sslCertPath=…", so all
+    // URI scheme and shared query parameters applied to EVERY endpoint below: the response header
+    // filter, and when IdentityTransport:Http:Ssl is true "https" + "&ssl=true&sslCertPath=…", so all
     // endpoints on the same host:port agree on TLS (SharedHttpServerManager rejects a mixed
     // http/https server). Computed once at the top of Configure().
     private string _scheme = "http";
-    private string _sslParams = "";
+    private string _endpointParams = "";
 
     public HttpFacadeRouteBuilder(
         SessionTicketService ticketService,
@@ -71,6 +71,11 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var port = _transportOptions.Http.PublicPort;
         var mgmtPort = _transportOptions.Http.ManagementPort ?? port;
 
+        // Every response carries only the headers the facade sets on purpose: whatever else sits on the
+        // exchange (request headers, values Core keeps there) never reaches the caller.
+        Context?.AddToRegistry(IdentityResponseHeaderFilter.RegistryName, IdentityResponseHeaderFilter.Instance);
+        _endpointParams = "&headerFilterStrategy=#" + IdentityResponseHeaderFilter.RegistryName;
+
         // TLS: compute scheme + ssl query params once, apply uniformly to every From(...) below.
         if (_transportOptions.Http.Ssl)
         {
@@ -78,9 +83,9 @@ public class HttpFacadeRouteBuilder : RouteBuilder
                 ?? throw new InvalidOperationException(
                     "IdentityTransport:Http:SslCertPath is required when IdentityTransport:Http:Ssl=true.");
             _scheme = "https";
-            _sslParams = $"&ssl=true&sslCertPath={Uri.EscapeDataString(certPath)}";
+            _endpointParams += $"&ssl=true&sslCertPath={Uri.EscapeDataString(certPath)}";
             if (!string.IsNullOrEmpty(_transportOptions.Http.SslCertPassword))
-                _sslParams += $"&sslCertPassword={Uri.EscapeDataString(_transportOptions.Http.SslCertPassword)}";
+                _endpointParams += $"&sslCertPassword={Uri.EscapeDataString(_transportOptions.Http.SslCertPassword)}";
         }
 
         // C15 / per-route CORS: wire up the registered-client origin resolver before any
@@ -257,7 +262,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var useHostPrefix = cookieOpts.UseHostPrefix;
 
         // Token endpoint — POST only, form-encoded client auth
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/token?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/token?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-token")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -271,7 +276,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // form-encoded client auth. Mirrors the Token endpoint pipeline.
         if (_transportOptions.Features.EnablePushedAuthorization)
         {
-            From($"{_scheme}:POST:0.0.0.0:{port}/connect/par?inOut=true{_sslParams}{ClientCorsParams()}")
+            From($"{_scheme}:POST:0.0.0.0:{port}/connect/par?inOut=true{_endpointParams}{ClientCorsParams()}")
                 .RouteId("http-par")
                 .Process(HttpIdentityProcessors.PropagateCorrelationId)
                 .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -284,7 +289,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
 
         // Authorization endpoint — GET (query params) + POST (form body)
         // Session cookie is read before routing so AttachSessionPrincipalHandler can use it
-        From($"{_scheme}:GET:0.0.0.0:{port}/connect/authorize?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/connect/authorize?inOut=true{_endpointParams}")
             .RouteId("http-authorize-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => SessionCookieProcessors.ReadSessionCookie(e, ct, _ticketService, cookieMaxAge, sessionCookieName))
@@ -298,7 +303,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process((e, ct) => HttpIdentityProcessors.RenderAuthorizeErrorPage(e, ct, _transportOptions))
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/authorize?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/authorize?inOut=true{_endpointParams}")
             .RouteId("http-authorize-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => SessionCookieProcessors.ReadSessionCookie(e, ct, _ticketService, cookieMaxAge, sessionCookieName))
@@ -315,7 +320,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // Login page — GET renders form, POST submits credentials → session cookie
-        From($"{_scheme}:GET:0.0.0.0:{port}{loginPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}{loginPath}?inOut=true{_endpointParams}")
             .RouteId("http-login-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => LoginPageProcessors.RenderLoginPage(e, ct, loginPath, _transportOptions))
@@ -323,7 +328,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
 
         // Every form POST the facade renders itself starts with the cross-site guard:
         // a submission announcing a foreign Origin/Referer is refused before the body is read.
-        From($"{_scheme}:POST:0.0.0.0:{port}{loginPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{loginPath}?inOut=true{_endpointParams}")
             .RouteId("http-login-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => AntiForgeryProcessors.RejectCrossSiteFormPost(e, ct, _transportOptions.Issuer, _transportOptions))
@@ -342,7 +347,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var mfaPath = _transportOptions.Paths.Mfa;
         var mfaRecoveryPath = _transportOptions.Paths.MfaRecovery;
 
-        From($"{_scheme}:GET:0.0.0.0:{port}{mfaPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}{mfaPath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             // B3 §4: pull mfa_state out of the __Host-redb.identity.mfa cookie so the page
@@ -351,7 +356,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process((e, ct) => MfaPageProcessors.RenderMfaPage(e, ct, mfaPath, _transportOptions, _mfaStateInspector))
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
-        From($"{_scheme}:POST:0.0.0.0:{port}{mfaPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{mfaPath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => AntiForgeryProcessors.RejectCrossSiteFormPost(e, ct, _transportOptions.Issuer, _transportOptions))
@@ -364,14 +369,14 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // MFA recovery code page — GET renders form, POST verifies recovery code → session cookie
-        From($"{_scheme}:GET:0.0.0.0:{port}{mfaRecoveryPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}{mfaRecoveryPath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-recovery-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(MfaCookieProcessors.ReadMfaStateCookie)
             .Process((e, ct) => MfaPageProcessors.RenderMfaRecoveryPage(e, ct, mfaRecoveryPath, mfaPath, _transportOptions))
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
-        From($"{_scheme}:POST:0.0.0.0:{port}{mfaRecoveryPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{mfaRecoveryPath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-recovery-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => AntiForgeryProcessors.RejectCrossSiteFormPost(e, ct, _transportOptions.Issuer, _transportOptions))
@@ -386,7 +391,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // MFA challenge dispatch — POST sends OTP via SMS/Email, returns new mfa_state with embedded code.
         // AJAX endpoint (no session cookie set here — that happens after verify).
         var mfaChallengePath = mfaPath.TrimEnd('/') + "/challenge";
-        From($"{_scheme}:POST:0.0.0.0:{port}{mfaChallengePath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{mfaChallengePath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-challenge-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.MapFormToBody)
@@ -399,7 +404,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // B9 / BUG-9 — gated MFA method enumeration. Auth0-style: caller must present a
         // valid encrypted mfa_state (issued by login) to learn which factors are configured.
         var mfaMethodsPath = mfaPath.TrimEnd('/') + "/methods";
-        From($"{_scheme}:POST:0.0.0.0:{port}{mfaMethodsPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{mfaMethodsPath}?inOut=true{_endpointParams}")
             .RouteId("http-mfa-methods-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.MapFormToBody)
@@ -407,13 +412,13 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // Consent page — GET renders consent form, POST processes decision
-        From($"{_scheme}:GET:0.0.0.0:{port}{consentPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}{consentPath}?inOut=true{_endpointParams}")
             .RouteId("http-consent-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => ConsentPageProcessors.RenderConsentPage(e, ct, _ticketService, consentPath, _transportOptions))
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
-        From($"{_scheme}:POST:0.0.0.0:{port}{consentPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}{consentPath}?inOut=true{_endpointParams}")
             .RouteId("http-consent-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => AntiForgeryProcessors.RejectCrossSiteFormPost(e, ct, _transportOptions.Issuer, _transportOptions))
@@ -429,7 +434,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // Userinfo — GET and POST with Bearer token. AttachBearerChallengeOnError adds
         // the WWW-Authenticate: Bearer challenge mandated by RFC 6750 §3 on any error
         // response (missing token, invalid token, etc.).
-        From($"{_scheme}:GET:0.0.0.0:{port}/connect/userinfo?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/connect/userinfo?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-userinfo-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.ExtractBearerToken)
@@ -438,7 +443,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.AttachBearerChallengeOnError)
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/userinfo?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/userinfo?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-userinfo-post")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             // RFC 6750 §2.2 also allows the access token as a form-encoded body parameter, not just
@@ -455,7 +460,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // Revocation — client-authenticated
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/revocation?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/revocation?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-revoke")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -468,7 +473,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.AddNoStoreCacheHeaders); // RFC 7009 / 6749 §5.1
 
         // Introspection — client-authenticated
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/introspect?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/introspect?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-introspect")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -494,7 +499,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             ? (Func<string, CancellationToken, Task<bool>>?)null
             : _postLogoutValidator.IsAllowedAsync;
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/connect/logout?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/connect/logout?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-logout-get")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => SessionCookieProcessors.ReadSessionCookie(e, ct, _ticketService, cookieMaxAge, sessionCookieName))
@@ -507,7 +512,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // Logout — POST /connect/logout (form submission)
-        From($"{_scheme}:POST:0.0.0.0:{port}/connect/logout?inOut=true{_sslParams}{ClientCorsParams()}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/connect/logout?inOut=true{_endpointParams}{ClientCorsParams()}")
             .RouteId("http-logout")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => SessionCookieProcessors.ReadSessionCookie(e, ct, _ticketService, cookieMaxAge, sessionCookieName))
@@ -522,7 +527,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // Dynamic Client Registration — POST /connect/register (RFC 7591)
         if (_transportOptions.Features.EnableDynamicRegistration)
         {
-            From($"{_scheme}:POST:0.0.0.0:{port}{DynamicRegistrationPath}?inOut=true{_sslParams}{ClientCorsParams()}")
+            From($"{_scheme}:POST:0.0.0.0:{port}{DynamicRegistrationPath}?inOut=true{_endpointParams}{ClientCorsParams()}")
                 .RouteId("http-dynamic-register")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
                 .Process(HttpIdentityProcessors.ExtractBearerToken)
@@ -531,7 +536,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
 
             // Z2 (RFC 7592): Client configuration endpoint — GET/PUT/DELETE /connect/register/{client_id}.
             // Single catch-all route; the op+id extractor derives operation and client_id from method+path.
-            From($"{_scheme}:0.0.0.0:{port}{DynamicRegistrationPath}/{{**clientId}}?inOut=true{_sslParams}{ClientCorsParams()}")
+            From($"{_scheme}:0.0.0.0:{port}{DynamicRegistrationPath}/{{**clientId}}?inOut=true{_endpointParams}{ClientCorsParams()}")
                 .RouteId("http-dynamic-register-manage")
                 .Process(HttpIdentityProcessors.PropagateCorrelationId)
                 .Process(HttpIdentityProcessors.ExtractBearerToken)
@@ -543,7 +548,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // Device Authorization — POST /connect/deviceauthorization (RFC 8628)
         if (_transportOptions.Features.EnableDeviceCodeFlow)
         {
-            From($"{_scheme}:POST:0.0.0.0:{port}/connect/deviceauthorization?inOut=true{_sslParams}{ClientCorsParams()}")
+            From($"{_scheme}:POST:0.0.0.0:{port}/connect/deviceauthorization?inOut=true{_endpointParams}{ClientCorsParams()}")
                 .RouteId("http-device")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
                 .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -557,7 +562,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             // ExtractBearerToken is required for the BFF-relayed authentication path:
             // HandleVerificationRequestHandler accepts either form credentials (direct
             // host-UI flow) OR an Authorization: Bearer access_token (BFF-relayed flow).
-            From($"{_scheme}:POST:0.0.0.0:{port}/connect/device/verify?inOut=true{_sslParams}")
+            From($"{_scheme}:POST:0.0.0.0:{port}/connect/device/verify?inOut=true{_endpointParams}")
                 .RouteId("http-verification")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
                 .Process(HttpIdentityProcessors.MapHttpToIdentityHeaders)
@@ -587,7 +592,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // RFC 8414 — OAuth 2.0 Authorization Server Metadata (for non-OIDC clients)
         BuildDiscoveryRoute(port, "/.well-known/oauth-authorization-server", "http-discovery-oauth");
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/.well-known/jwks?inOut=true{_sslParams}{PublicCorsParams()}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/.well-known/jwks?inOut=true{_endpointParams}{PublicCorsParams()}")
             .RouteId("http-jwks")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .To(IdentityEndpoints.Jwks)
@@ -596,7 +601,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
 
     private void BuildDiscoveryRoute(int port, string path, string routeId)
     {
-        var route = From($"{_scheme}:GET:0.0.0.0:{port}{path}?inOut=true{_sslParams}{PublicCorsParams()}")
+        var route = From($"{_scheme}:GET:0.0.0.0:{port}{path}?inOut=true{_endpointParams}{PublicCorsParams()}")
             .RouteId(routeId)
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .To(IdentityEndpoints.Discovery);
@@ -661,7 +666,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var scimDiscoveryRegistry = new ControllerRegistry();
         scimDiscoveryRegistry.RegisterController(typeof(ScimDiscoveryController));
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ServiceProviderConfig?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ServiceProviderConfig?inOut=true{_endpointParams}")
             .RouteId("http-management-scim-discovery-spc")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.StripManagementPrefix)
@@ -669,7 +674,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .RedbHttpController(scimDiscoveryRegistry)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ResourceTypes?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ResourceTypes?inOut=true{_endpointParams}")
             .RouteId("http-management-scim-discovery-rt")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.StripManagementPrefix)
@@ -682,7 +687,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // actually configured: one base URL, and they walk ResourceTypes then fetch each Schema by
         // id — got a 404 on the very first schema it asked for. Same registry, same controller; only
         // the route was missing.
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ResourceTypes/{{**path}}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/ResourceTypes/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-management-scim-discovery-rt-id")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.StripManagementPrefix)
@@ -691,7 +696,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(ScimHttpProcessors.MapScimResponseToHttpStatus)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/Schemas?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/Schemas?inOut=true{_endpointParams}")
             .RouteId("http-management-scim-discovery-schemas")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.StripManagementPrefix)
@@ -699,7 +704,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .RedbHttpController(scimDiscoveryRegistry)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/Schemas/{{**path}}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/scim/v2/Schemas/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-management-scim-discovery-schema-id")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(HttpIdentityProcessors.StripManagementPrefix)
@@ -711,7 +716,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         // The strip comes first here as on every other route: this catch-all used to skip it, which left
         // the caller's own session_user_id / user_id / ip_address headers on the exchange for any later
         // step to trust. HttpRouteReservedHeaderStripTests keeps every route honest about it.
-        var route = From($"{_scheme}:0.0.0.0:{port}/api/v1/identity/{{**path}}?inOut=true{_sslParams}")
+        var route = From($"{_scheme}:0.0.0.0:{port}/api/v1/identity/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-management-api")
             .Process(HttpIdentityProcessors.PropagateCorrelationId);
 
@@ -743,7 +748,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var discoveryRegistry = new ControllerRegistry();
         discoveryRegistry.RegisterController(typeof(ScimDiscoveryController));
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ServiceProviderConfig?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ServiceProviderConfig?inOut=true{_endpointParams}")
             .RouteId("http-scim-discovery-spc")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => { System.Diagnostics.Debug.WriteLine("[SCIM-DISCOVERY-SPC] Route matched!"); return Task.CompletedTask; })
@@ -751,14 +756,14 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .RedbHttpController(discoveryRegistry)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ResourceTypes?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ResourceTypes?inOut=true{_endpointParams}")
             .RouteId("http-scim-discovery-rt")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(ScimHttpProcessors.StripScimPrefix)
             .RedbHttpController(discoveryRegistry)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ResourceTypes/{{**path}}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/ResourceTypes/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-scim-discovery-rt-id")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(ScimHttpProcessors.StripScimPrefix)
@@ -766,14 +771,14 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(ScimHttpProcessors.MapScimResponseToHttpStatus)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/Schemas?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/Schemas?inOut=true{_endpointParams}")
             .RouteId("http-scim-discovery-schemas")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(ScimHttpProcessors.StripScimPrefix)
             .RedbHttpController(discoveryRegistry)
             .Process(ScimHttpProcessors.SerializeScimJsonResponse);
 
-        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/Schemas/{{**path}}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/scim/v2/Schemas/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-scim-discovery-schema-id")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process(ScimHttpProcessors.StripScimPrefix)
@@ -789,7 +794,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             scimRegistry.RegisterController(typeof(ScimBulkController));
 
         // Strip first, as on every route (see the management catch-all above).
-        var route = From($"{_scheme}:0.0.0.0:{port}/scim/v2/{{**path}}?inOut=true{_sslParams}")
+        var route = From($"{_scheme}:0.0.0.0:{port}/scim/v2/{{**path}}?inOut=true{_endpointParams}")
             .RouteId("http-scim-api")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) => { System.Diagnostics.Debug.WriteLine("[SCIM-CATCHALL] Route matched!"); return Task.CompletedTask; });
@@ -815,7 +820,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
     /// </summary>
     private void ConfigureBootstrapEndpoint(int port)
     {
-        From($"{_scheme}:POST:0.0.0.0:{port}/internal/bootstrap-admin?inOut=true{_sslParams}")
+        From($"{_scheme}:POST:0.0.0.0:{port}/internal/bootstrap-admin?inOut=true{_endpointParams}")
             .RouteId("http-bootstrap-admin")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .To(IdentityEndpoints.BootstrapAdmin)
@@ -840,7 +845,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
         var useHostPrefix = cookieOpts.UseHostPrefix;
 
         // GET /connect/external-login?provider=xxx&returnUrl=yyy → redirect to IdP
-        From($"{_scheme}:GET:0.0.0.0:{port}/connect/external-login?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/connect/external-login?inOut=true{_endpointParams}")
             .RouteId("http-federation-challenge")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) =>
@@ -862,7 +867,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
             .Process(HttpIdentityProcessors.SerializeJsonResponse);
 
         // GET /connect/federation/callback?code=xxx&state=yyy → token exchange + session
-        From($"{_scheme}:GET:0.0.0.0:{port}{callbackPath}?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}{callbackPath}?inOut=true{_endpointParams}")
             .RouteId("http-federation-callback")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) =>
@@ -894,7 +899,7 @@ public class HttpFacadeRouteBuilder : RouteBuilder
     /// </summary>
     private void ConfigurePublicFederationProvidersEndpoint(int port, string routeIdSuffix)
     {
-        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/federation-providers/public?inOut=true{_sslParams}")
+        From($"{_scheme}:GET:0.0.0.0:{port}/api/v1/identity/federation-providers/public?inOut=true{_endpointParams}")
             .RouteId($"http-federation-providers-public-{routeIdSuffix}")
             .Process(HttpIdentityProcessors.PropagateCorrelationId)
             .Process((e, ct) =>

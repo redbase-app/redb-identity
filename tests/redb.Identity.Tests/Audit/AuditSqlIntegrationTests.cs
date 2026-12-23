@@ -245,9 +245,9 @@ DELETE FROM identity_audit_log;";
     {
         // Send directly to the Events endpoint, bypassing WireTap
         var message = new Message();
-        message.Headers["client_id"] = "direct-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "direct-test-client";
         exchange.Properties["identity-event-type"] = "TestDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "direct" };
 

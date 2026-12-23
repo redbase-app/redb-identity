@@ -57,8 +57,8 @@ public class ClientRegistrationManagementProcessorTests
     {
         var ex = new TestExchange();
         ex.In.Headers["operation"] = operation;
-        if (clientId is not null) ex.In.Headers["client_id"] = clientId;
-        if (bearer is not null) ex.In.Headers["access_token"] = bearer;
+        if (clientId is not null) ex.Properties[IdentityRequestProperties.ClientId] = clientId;
+        if (bearer is not null) ex.Properties[IdentityRequestProperties.AccessToken] = bearer;
         return ex;
     }
 

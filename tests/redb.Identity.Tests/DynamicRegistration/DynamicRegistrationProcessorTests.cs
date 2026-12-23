@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -453,7 +454,7 @@ public class DynamicRegistrationProcessorTests
         {
             RedirectUris = ["https://app.example.com/callback"]
         });
-        exchange.In.Headers["access_token"] = "my-secret-token";
+        exchange.Properties[IdentityRequestProperties.AccessToken] = "my-secret-token";
 
         await processor.Process(exchange);
 
@@ -494,7 +495,7 @@ public class DynamicRegistrationProcessorTests
         {
             RedirectUris = ["https://app.example.com/callback"]
         });
-        exchange.In.Headers["access_token"] = "wrong-token";
+        exchange.Properties[IdentityRequestProperties.AccessToken] = "wrong-token";
 
         await processor.Process(exchange);
 

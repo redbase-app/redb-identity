@@ -151,9 +151,23 @@ store, because the DataProtection key ring lives in it, so set both contexts:
 environment:
   Tsak__Contexts__identity.core__Override__Identity__RedbInstanceName: identity-pg
   Tsak__Contexts__identity.http__Override__RedbInstanceName:           identity-pg
-  Tsak__Contexts__identity.core__Override__Redb__identity-pg__ConnectionString: "Host=postgres;Port=5432;Username=identity;Password=***;Database=identity;Pooling=true"
-  Tsak__Contexts__identity.http__Override__Redb__identity-pg__ConnectionString: "Host=postgres;Port=5432;Username=identity;Password=***;Database=identity;Pooling=true"
+  Tsak__Contexts__identity.core__Override__Redb__identity-pg__ConnectionString: "Host=postgres;Port=5432;Username=identity;Password=***;Database=identity;Pooling=true;Maximum Pool Size=10"
+  Tsak__Contexts__identity.http__Override__Redb__identity-pg__ConnectionString: "Host=postgres;Port=5432;Username=identity;Password=***;Database=identity;Pooling=true;Maximum Pool Size=10"
 ```
+
+Set `RedbInstanceName` and the connection string override only for `identity.core` and `identity.http`, the two
+contexts that use the store. `identity.grpc` and `identity.soap` reach it through `identity.core`, and
+`identity.contracts` uses none of it: the other contexts get no PostgreSQL connection string, so they open no
+PostgreSQL pool. Every context with its own entry holds its own connection pool, and each
+pool opens up to the `Maximum Pool Size` of its string (100 by default for PostgreSQL). The pools on one database are
+the Identity contexts with an entry of their own, the node's own redb, the journal and, in the `full` image, the
+dashboard process; keep the sum of their `Maximum Pool Size` below the server's `max_connections`, less the server's
+other clients. Tsak's CONFIG_GUIDE ("Named redb instances and connection pools") counts the node's side.
+
+Set the limit of a context's pool higher than the number of requests that write at the same time in it, by at least
+one connection: a write can need a second connection for a moment, and when writes hold the whole pool they wait for
+each other until the connection `Timeout` (15 seconds by default) and one of them fails. The 10 in the example suits
+a light load. Raise it for a heavier one and check the sum above again.
 
 ### DataProtection key rings
 

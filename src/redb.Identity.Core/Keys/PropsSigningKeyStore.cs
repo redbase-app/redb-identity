@@ -144,11 +144,7 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .Where(k => k.KeyKind == keyKind && k.IsActive)
             .ToListAsync()
             .ConfigureAwait(false);
-        foreach (var row in activeRows)
-        {
-            row.Props.IsActive = false;
-            await redb.SaveAsync(row).ConfigureAwait(false);
-        }
+        var demoted = await DemoteAsync(redb, activeRows.Select(r => r.Id)).ConfigureAwait(false);
 
         // 2. Mint the new active key.
         var (algorithm, pemBytes) = GenerateKey(keyKind);
@@ -173,7 +169,7 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
 
         _logger.LogDebug(
             "redb.Identity: rotated signing key kind={Kind} new_kid={Kid} demoted={Demoted} algorithm={Alg}",
-            keyKind, kid, activeRows.Count, algorithm);
+            keyKind, kid, demoted, algorithm);
 
         var pemBytesForReturn = protector.Unprotect(Convert.FromBase64String(protectedPem));
         var material = new SigningKeyMaterial(
@@ -199,14 +195,16 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         if (row is null) return false;
 
         var now = DateTimeOffset.UtcNow;
-        if (row.Props.NotAfter <= now)
+        var retired = await UpdateLockedAsync(redb, row.Id, p =>
         {
-            // Already retired — idempotent no-op.
+            // Already retired: idempotent no-op.
+            if (p.NotAfter <= now) return false;
+            p.NotAfter = now;
+            p.IsActive = false;
             return true;
-        }
-        row.Props.NotAfter = now;
-        row.Props.IsActive = false;
-        await redb.SaveAsync(row).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        if (!retired)
+            return true;
 
         InvalidateOpenIddictOptionsCache(scope.ServiceProvider);
 
@@ -251,6 +249,14 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         // A key counts only while it is active AND inside its validity window. Asking only "is there an
         // active row" let a store whose active key had lapsed look bootstrapped: nothing was minted, the
         // working set (GetAllAsync) was empty, and OpenIddict could neither sign nor build its options.
+        // The newest row is read before the decision: the succession below must name the state the decision saw. Read
+        // after it, a key another node wrote in between would be succeeded by a second one.
+        var newest = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == keyKind)
+            .OrderByDescendingRedb(o => o.DateCreate)
+            .FirstOrDefaultAsync()
+            .ConfigureAwait(false);
+
         var now = DateTimeOffset.UtcNow;
         var hasUsable = await redb.Query<SigningKeyProps>()
             .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
@@ -263,11 +269,6 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         // this kind, or none in an empty store - so every node that finds the same state writes the same
         // key and the database lets exactly one of them in. The losers read the winner's key afterwards;
         // two nodes healing the same lapse cannot leave two active keys behind.
-        var newest = await redb.Query<SigningKeyProps>()
-            .Where(k => k.KeyKind == keyKind)
-            .OrderByDescendingRedb(o => o.DateCreate)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
         var succession = $"signing-key:{keyKind}:after:{newest?.Props.Kid ?? "none"}";
 
         var (algorithm, pemBytes) = GenerateKey(keyKind);
@@ -305,11 +306,7 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .Where(k => k.KeyKind == keyKind && k.IsActive && k.Kid != kid)
             .ToListAsync()
             .ConfigureAwait(false);
-        foreach (var row in lapsed)
-        {
-            row.Props.IsActive = false;
-            await redb.SaveAsync(row).ConfigureAwait(false);
-        }
+        var demoted = await DemoteAsync(redb, lapsed.Select(r => r.Id)).ConfigureAwait(false);
 
         InvalidateOpenIddictOptionsCache(scope.ServiceProvider);
 
@@ -320,7 +317,53 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         else
             _logger.LogWarning(
                 "redb.Identity: no active {Kind} key was inside its validity window; minted kid={Kid} algorithm={Alg} and demoted {Demoted} lapsed key(s). Rotate before NotAfter to avoid this gap",
-                keyKind, kid, algorithm, lapsed.Count);
+                keyKind, kid, algorithm, demoted);
+    }
+
+    /// <summary>
+    /// Demotes the key rows <paramref name="ids"/> that are still active, each under its row lock. The rows the
+    /// caller read are not written back: a retirement that landed after that read keeps its end. Returns how many
+    /// rows it demoted.
+    /// </summary>
+    internal static async Task<int> DemoteAsync(IRedbService redb, IEnumerable<long> ids)
+    {
+        var demoted = 0;
+        foreach (var id in ids)
+        {
+            var changed = await UpdateLockedAsync(redb, id, p =>
+            {
+                if (!p.IsActive) return false;
+                p.IsActive = false;
+                return true;
+            }).ConfigureAwait(false);
+            if (changed) demoted++;
+        }
+        return demoted;
+    }
+
+    /// <summary>
+    /// Changes one key row in a transaction of its own: the row is locked, read again, changed by
+    /// <paramref name="change"/> and saved. The save writes the object as it is in memory, so an object read before
+    /// another writer's change would put that writer's values back (a retired key's end, for one); read after the
+    /// lock, it carries them. <paramref name="change"/> returns false
+    /// when there is nothing to change; nothing is written then. Returns whether the row was changed.
+    /// </summary>
+    private static async Task<bool> UpdateLockedAsync(IRedbService redb, long id, Func<SigningKeyProps, bool> change)
+    {
+        await using var tx = await redb.Context.BeginTransactionAsync().ConfigureAwait(false);
+        await redb.LockForUpdateAsync(id).ConfigureAwait(false);
+        var row = await redb.Query<SigningKeyProps>()
+            .WhereRedb(o => o.Id == id)
+            .FirstOrDefaultAsync()
+            .ConfigureAwait(false);
+        if (row is null || !change(row.Props))
+        {
+            await tx.RollbackAsync().ConfigureAwait(false);
+            return false;
+        }
+        await redb.SaveAsync(row).ConfigureAwait(false);
+        await tx.CommitAsync().ConfigureAwait(false);
+        return true;
     }
 
     private static (string Algorithm, byte[] PemBytes) GenerateKey(string keyKind)

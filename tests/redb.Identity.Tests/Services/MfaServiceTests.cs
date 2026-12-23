@@ -473,6 +473,6 @@ public sealed class MfaServiceTests
         var normalized = code.Replace("-", "", StringComparison.Ordinal).ToUpperInvariant();
         var bytes = System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(normalized));
-        return Convert.ToHexStringLower(bytes);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 }

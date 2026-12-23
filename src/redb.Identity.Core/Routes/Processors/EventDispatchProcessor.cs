@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -64,7 +65,7 @@ internal sealed class EventDispatchProcessor : IProcessor
         {
             EventType = eventType,
             Timestamp = _timeProvider.GetUtcNow(),
-            ClientId = exchange.In.GetHeader<string>("client_id"),
+            ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
             // user_id resolution order: explicit header (top priority) →
             // UserId field on the identity-event-data payload (the common
             // shape — most emitters stamp it). Keeps per-user audit filters

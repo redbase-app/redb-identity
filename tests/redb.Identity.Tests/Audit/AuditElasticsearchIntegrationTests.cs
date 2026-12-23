@@ -179,9 +179,9 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_IndexesDocument()
     {
         var message = new Message();
-        message.Headers["client_id"] = "es-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "es-test-client";
         exchange.Properties["identity-event-type"] = "TestEsDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "es-test" };
 
@@ -208,9 +208,9 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"es-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"es-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestEsMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["index"] = i };
 
@@ -233,12 +233,12 @@ public class AuditElasticsearchIntegrationTests : IAsyncLifetime
     public async Task EventDocument_ContainsAllFields()
     {
         var message = new Message();
-        message.Headers["client_id"] = "es-fields-client";
         message.Headers["user_id"] = "user-42";
         message.Headers["ip_address"] = "10.0.0.5";
         message.Headers["user_agent"] = "TestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "es-fields-client";
         exchange.Properties["identity-event-type"] = "TestEsFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "verify" };
 

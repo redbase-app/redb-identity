@@ -52,10 +52,8 @@
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.0" />
   </ItemGroup>
 
-  <!-- .NET runtime packages referenced directly to keep a patched version over the transitive one. -->
-  <ItemGroup>
-    <PackageVersion Include="System.Text.Json" Version="10.0.13" />
-  </ItemGroup>
+  <!-- System.Text.Json (referenced directly by redb.Identity.Contracts) takes its version from the security baseline
+       of the root Directory.Build.targets. -->
 
   <!-- gRPC: one Google.Protobuf for the gRPC facade and the demo viewer. -->
   <ItemGroup>
@@ -93,32 +91,32 @@
 
   <!-- redb packages: the monorepo ProjectReferences, rewritten for the public repository. -->
   <ItemGroup>
-    <PackageVersion Include="redb.Core" Version="4.7.9" />
-    <PackageVersion Include="redb.Core.Pro" Version="4.7.9" />
-    <PackageVersion Include="redb.MSSql" Version="4.7.9" />
-    <PackageVersion Include="redb.MSSql.Pro" Version="4.7.9" />
-    <PackageVersion Include="redb.Postgres" Version="4.7.9" />
-    <PackageVersion Include="redb.Postgres.Pro" Version="4.7.9" />
-    <PackageVersion Include="redb.Route" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Amqp" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Controllers" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Core" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Elasticsearch" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Grpc" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Http" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.IbmMq" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Kafka" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Ldap" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Mail" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.MqttNet" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.RabbitMQ" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Redis" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Soap" Version="4.7.9" />
-    <PackageVersion Include="redb.Route.Sql" Version="4.7.9" />
-    <PackageVersion Include="redb.SQLite" Version="4.7.9" />
-    <PackageVersion Include="redb.SQLite.Pro" Version="4.7.9" />
-    <PackageVersion Include="redb.Tsak.Contracts" Version="4.7.9" />
-    <PackageVersion Include="redb.Tsak.Core" Version="4.7.9" />
+    <PackageVersion Include="redb.Core" Version="4.7.10" />
+    <PackageVersion Include="redb.Core.Pro" Version="4.7.10" />
+    <PackageVersion Include="redb.MSSql" Version="4.7.10" />
+    <PackageVersion Include="redb.MSSql.Pro" Version="4.7.10" />
+    <PackageVersion Include="redb.Postgres" Version="4.7.10" />
+    <PackageVersion Include="redb.Postgres.Pro" Version="4.7.10" />
+    <PackageVersion Include="redb.Route" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Amqp" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Controllers" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Core" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Elasticsearch" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Grpc" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Http" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.IbmMq" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Kafka" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Ldap" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Mail" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.MqttNet" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.RabbitMQ" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Redis" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Soap" Version="4.7.10" />
+    <PackageVersion Include="redb.Route.Sql" Version="4.7.10" />
+    <PackageVersion Include="redb.SQLite" Version="4.7.10" />
+    <PackageVersion Include="redb.SQLite.Pro" Version="4.7.10" />
+    <PackageVersion Include="redb.Tsak.Contracts" Version="4.7.10" />
+    <PackageVersion Include="redb.Tsak.Core" Version="4.7.10" />
   </ItemGroup>
 </Project>
 

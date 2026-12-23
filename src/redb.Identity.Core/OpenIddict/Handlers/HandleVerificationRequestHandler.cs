@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -26,7 +27,7 @@ namespace redb.Identity.Core.OpenIddict.Handlers;
 ///   <item>
 ///     <description>
 ///       <b>Bearer access_token</b> — when the request carries an <c>Authorization: Bearer …</c>
-///       header (forwarded into the route as the <c>access_token</c> exchange header by
+///       header (forwarded into the route as the <c>identity:access_token</c> exchange property by
 ///       <c>HttpIdentityProcessors.ExtractBearerToken</c>), the JWT is validated locally
 ///       against the host's own signing keys, the <c>sub</c> claim is resolved to a user,
 ///       and the principal is built via <see cref="IUserProfileService"/>. This is the
@@ -164,8 +165,8 @@ internal sealed class HandleVerificationRequestHandler
             return null;
 
         // Set upstream by HttpIdentityProcessors.ExtractBearerToken (Authorization: Bearer …
-        // header → "access_token" exchange header, "Bearer " prefix already stripped).
-        var jwt = exchange.In.GetHeader<string>("access_token");
+        // header → the AccessToken exchange property, "Bearer " prefix already stripped).
+        var jwt = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.AccessToken);
         if (string.IsNullOrEmpty(jwt))
             return null;
 

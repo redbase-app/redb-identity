@@ -6,7 +6,11 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Server;
 using OpenIddict.Validation;
+using redb.Core;
+using redb.Core.Models.Entities;
 using redb.Identity.Contracts.Routes;
+using redb.Identity.Core.Keys;
+using redb.Identity.Core.Models;
 using redb.Identity.Tests.Infrastructure;
 using Xunit;
 
@@ -102,6 +106,40 @@ public sealed class SigningKeyRetirementTests : IClassFixture<PropsSigningKeySto
     }
 
     /// <summary>What the server itself says about the token (RFC 7662) - <c>active</c>, never an error.</summary>
+    [Fact]
+    public async Task A_key_retired_after_a_rotation_read_it_stays_retired_when_the_rotation_demotes_it()
+    {
+        await _fx.Store.RotateAsync("signing");
+        await using var scope = _fx.ServiceProvider.CreateAsyncScope();
+        var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
+
+        // A rotation has read the active key it is about to demote.
+        var readByRotation = await redb.Query<SigningKeyProps>()
+            .Where(k => k.KeyKind == "signing" && k.IsActive)
+            .FirstOrDefaultAsync();
+        readByRotation.Should().NotBeNull();
+
+        // The key is retired before the rotation writes.
+        (await _fx.Store.RetireAsync(readByRotation!.Props.Kid)).Should().BeTrue();
+        var retired = await RowAsync(redb, readByRotation.Id);
+        retired.Props.NotAfter.Should().BeOnOrBefore(DateTimeOffset.UtcNow);
+
+        var demoted = await PropsSigningKeyStore.DemoteAsync(redb, new[] { readByRotation.Id });
+
+        demoted.Should().Be(0, "the retirement already took the key out of use");
+        var after = await RowAsync(redb, readByRotation.Id);
+        after.Props.NotAfter.Should().Be(retired.Props.NotAfter, "the rotation does not write back the end it read before the retirement");
+        after.Props.IsActive.Should().BeFalse();
+        (await _fx.Store.GetAllAsync()).Select(k => k.Kid).Should().NotContain(readByRotation.Props.Kid,
+            "a retired key is out of the JWKS and validates nothing");
+
+        // The class shares one store: leave an active signing key behind.
+        await _fx.Store.RotateAsync("signing");
+    }
+
+    private static async Task<RedbObject<SigningKeyProps>> RowAsync(IRedbService redb, long id)
+        => (await redb.Query<SigningKeyProps>().WhereRedb(o => o.Id == id).FirstOrDefaultAsync())!;
+
     private async Task<bool> IntrospectedActiveAsync(string accessToken)
     {
         var result = await _fx.Request(IdentityEndpoints.Introspect, new Dictionary<string, string>

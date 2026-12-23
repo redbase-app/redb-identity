@@ -18,10 +18,10 @@ namespace redb.Identity.Core.Models;
 /// equality-detection on consume.
 /// </para>
 /// <para>
-/// Atomicity: <see cref="WebAuthnMfaMethod"/> writes this row inside the same transaction as
-/// the credential persistence (registration) or sign-counter advance (assertion); a unique
-/// index on <see cref="ChallengeHash"/> makes second-consume race-safe — duplicate insert
-/// fails fast with <c>replay_detected</c>. Cleanup runs via
+/// Single use: the challenge store writes this row in a transaction of its own, before the
+/// credential is persisted (registration) or the sign counter advanced (assertion). The row's
+/// unique key is <see cref="ChallengeHash"/>, so of concurrent completions with one challenge
+/// exactly one writes it; the others end with <c>replay_detected</c>. Cleanup runs via
 /// <c>timer://identity-mfa-webauthn-challenge-cleanup</c> once <see cref="ExpiresAt"/> is past.
 /// </para>
 /// </summary>

@@ -162,9 +162,9 @@ public class AuditMqttIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PublishesToTopic()
     {
         var message = new Message();
-        message.Headers["client_id"] = "mqtt-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "mqtt-test-client";
         exchange.Properties["identity-event-type"] = "TestMqttDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "mqtt-test" };
 
@@ -189,9 +189,9 @@ public class AuditMqttIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"mqtt-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"mqtt-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestMqttMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -212,12 +212,12 @@ public class AuditMqttIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new Message();
-        message.Headers["client_id"] = "mqtt-fields-client";
         message.Headers["user_id"] = "user-55";
         message.Headers["ip_address"] = "192.168.10.5";
         message.Headers["user_agent"] = "MqttTestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "mqtt-fields-client";
         exchange.Properties["identity-event-type"] = "TestMqttFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "mqtt-check" };
 

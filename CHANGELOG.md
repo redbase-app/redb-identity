@@ -38,6 +38,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.10] — 2026-12-24
+
+### Security
+
+- **Several nodes that find no usable signing key at the same time mint one key.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A one-time token is consumed exactly once when it arrives in several requests at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A retired signing key stays retired when a key rotation runs at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A WebAuthn challenge is consumed exactly once when several completions present it at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **The sign-in failure limit per address and user counts failed sign-ins only.** Update to this version. Packages: `redb.Identity.Core`.
+- **Open dynamic client registration checks more of the client metadata.** Update to this version. Packages: `redb.Identity.Core`.
+- **The responses of the HTTP endpoints carry only their own headers.** Update to this version. Packages: `redb.Identity.Core`, `redb.Identity.Http`.
+- **Dependencies patched for the December 2026 .NET advisories.** Microsoft.Bcl.Cryptography and System.Text.Json, which come in transitively in their 10.0 packages on every target framework, are pinned to 10.0.16 (GHSA-jhxf-6qff-p2jg), and on .NET 10 the SignalR client packages move to 10.0.16. Nothing to change in your code.
+
+### Changed
+
+- **Identity 4.7.10 and its images run on redb 4.7.10, Route 4.7.10 and Tsak 4.7.10, with their fixes.** A database needs
+  no conversion step. Packages: `redb.Identity.Core`.
+- **The Postgres examples set a connection pool limit and say which contexts use the store.** Only `identity.core` and `identity.http` need a `Redb` entry; each entry holds its own pool. Add `Maximum Pool Size` to your connection strings and keep the sum of all pools on one database below its `max_connections`. Each limit must exceed the number of simultaneous writing requests by at least one connection; the 10 in the examples suits a light load (DEPLOYMENT.md).
+
+### Fixed
+
+- **The Linux archive starts with its own scripts.** `./scripts/start-full.sh` and `start-backend.sh` of `redb-identity-<version>-linux-x64.tar.gz` ended with "Permission denied", and through `bash` with "invalid option name": the files had no execute permission and the scripts had Windows line endings. Both are right in the archive now.
+- **The recovery code download answers with `Pragma: no-cache`** next to its `Cache-Control: no-store`, so an
+  HTTP/1.0 cache on the way does not keep the file either. Packages: `redb.Identity.Management`.
+
 ## [4.7.9] — 2026-12-09
 
 ### Security

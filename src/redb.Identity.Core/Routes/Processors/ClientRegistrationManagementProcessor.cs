@@ -41,7 +41,7 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
     public async Task Process(IExchange exchange, CancellationToken ct = default)
     {
         var operation = exchange.In.GetHeader<string>("operation");
-        var clientId = exchange.In.GetHeader<string>("client_id");
+        var clientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId);
 
         if (string.IsNullOrEmpty(clientId))
         {
@@ -49,9 +49,9 @@ internal sealed class ClientRegistrationManagementProcessor : IProcessor
             return;
         }
 
-        // Resolve bearer RAT from request. Headers are stripped by ExtractBearerToken upstream;
+        // Resolve bearer RAT from request: ExtractBearerToken sets the AccessToken property upstream;
         // direct-vm tests may pass raw Authorization.
-        var presentedToken = exchange.In.GetHeader<string>("access_token");
+        var presentedToken = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.AccessToken);
         if (string.IsNullOrEmpty(presentedToken))
         {
             var auth = exchange.In.GetHeader<string>("Authorization");

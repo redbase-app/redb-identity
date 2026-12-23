@@ -381,25 +381,36 @@ public sealed class ProductionBootstrapFixture : IAsyncLifetime
             return await sessionService.CreateAsync(TestUserId, applicationObjectId: 0);
         });
 
-        var headers = new Dictionary<string, object?>
-        {
-            ["session_user_id"] = TestUserId,
-            ["session_username"] = TestUsername,
-            ["session_id"] = session.id
-        };
-        var exchange = await RequestWithHeaders(endpointUri, body, headers);
+        // The session as the HTTP facade hands it to Core: exchange properties, not headers.
+        var exchange = await RequestWithHeaders(endpointUri, body, new Dictionary<string, object?>(),
+            properties: SessionProperties(TestUserId, TestUsername, session.id));
         return exchange.HasOut ? exchange.Out!.Body : exchange.In.Body;
+    }
+
+    /// <summary>The session of a browser as the HTTP facade puts it on the exchange for Core.</summary>
+    public static Dictionary<string, object?> SessionProperties(long userId, string username, long? sessionId = null)
+    {
+        var properties = new Dictionary<string, object?>
+        {
+            [IdentityRequestProperties.SessionUserId] = userId,
+            [IdentityRequestProperties.SessionUsername] = username,
+        };
+        if (sessionId is { } id) properties[IdentityRequestProperties.SessionId] = id;
+        return properties;
     }
 
     public async Task<Exchange> RequestWithHeaders(
         string endpointUri, object? body, IDictionary<string, object?> headers,
-        ManagementCaller caller = ManagementCaller.Admin)
+        ManagementCaller caller = ManagementCaller.Admin, IDictionary<string, object?>? properties = null)
     {
         var message = new Message { Body = body };
         foreach (var (key, value) in headers)
             message.Headers[key] = value;
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOut };
+        if (properties is not null)
+            foreach (var (key, value) in properties)
+                exchange.Properties[key] = value;
         // This fixture plays the facade: the core management routes refuse an exchange without a
         // management context, so say which caller we are. Admin unless the test probes the gate.
         ManagementCallerContext.Apply(exchange, caller);

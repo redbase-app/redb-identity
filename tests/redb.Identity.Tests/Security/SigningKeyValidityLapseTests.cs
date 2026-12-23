@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -185,6 +186,42 @@ public sealed class SigningKeyValidityLapseTests : IClassFixture<PropsSigningKey
         }
     }
 
+    /// <summary>
+    /// Another node heals the lapse between the two reads of this node's bootstrap. The node must keep the other
+    /// node's key: the newest row it names in the succession key has to be the one its decision was made on, or it
+    /// would succeed the key that was minted a moment ago with a second one.
+    /// </summary>
+    [Fact]
+    public async Task A_key_minted_between_the_reads_of_a_bootstrap_is_not_succeeded_by_a_second_one()
+    {
+        var lapsed = await LapseEveryKeyAsync();
+        try
+        {
+            var otherNodeRan = false;
+            var scopes = new InterceptedScopeFactory(_fx.ServiceProvider.GetRequiredService<IServiceScopeFactory>(), read =>
+            {
+                if (read != 2) return;
+                otherNodeRan = true;
+                Task.Run(() => _fx.Store.EnsureBootstrappedAsync("signing")).GetAwaiter().GetResult();
+            });
+
+            await new PropsSigningKeyStore(scopes, NullLogger<PropsSigningKeyStore>.Instance).EnsureBootstrappedAsync("signing");
+
+            otherNodeRan.Should().BeTrue("the bootstrap reads the keys twice before it mints one");
+            await using var scope = _fx.ServiceProvider.CreateAsyncScope();
+            var now = DateTimeOffset.UtcNow;
+            var minted = (await scope.ServiceProvider.GetRequiredService<IRedbService>().Query<SigningKeyProps>().ToListAsync())
+                .Where(r => r.Props.KeyKind == "signing" && r.Props.NotAfter > now)
+                .ToList();
+            minted.Should().ContainSingle("one lapse is healed by one key")
+                .Which.Props.IsActive.Should().BeTrue("the other node's key stays the active one");
+        }
+        finally
+        {
+            await RestoreAsync(lapsed);
+        }
+    }
+
     [Fact]
     public async Task The_window_watch_drops_the_cached_options_when_its_moment_comes()
     {
@@ -305,6 +342,51 @@ public sealed class SigningKeyValidityLapseTests : IClassFixture<PropsSigningKey
     {
         _fx.ServiceProvider.GetService<IOptionsMonitorCache<OpenIddictServerOptions>>()?.TryRemove(Options.DefaultName);
         _fx.ServiceProvider.GetService<IOptionsMonitorCache<OpenIddictValidationOptions>>()?.TryRemove(Options.DefaultName);
+    }
+
+    /// <summary>Scopes whose <see cref="IRedbService"/> reports each query of the signing keys before it is built.</summary>
+    private sealed class InterceptedScopeFactory(IServiceScopeFactory inner, Action<int> beforeRead) : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => new Scope(inner.CreateAsyncScope(), beforeRead);
+
+        private sealed class Scope(AsyncServiceScope inner, Action<int> beforeRead) : IServiceScope, IServiceProvider, IAsyncDisposable
+        {
+            private readonly IRedbService _redb = KeyReadInterceptor.Wrap(inner.ServiceProvider.GetRequiredService<IRedbService>(), beforeRead);
+
+            public IServiceProvider ServiceProvider => this;
+
+            public object? GetService(Type serviceType)
+                => serviceType == typeof(IRedbService) ? _redb : inner.ServiceProvider.GetService(serviceType);
+
+            public void Dispose() => inner.Dispose();
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    /// <summary>Passes every call to the real service; a query of the signing keys is counted and reported first.</summary>
+    public class KeyReadInterceptor : DispatchProxy
+    {
+        private IRedbService _inner = null!;
+        private Action<int> _beforeRead = null!;
+        private int _reads;
+
+        public static IRedbService Wrap(IRedbService inner, Action<int> beforeRead)
+        {
+            var proxy = Create<IRedbService, KeyReadInterceptor>();
+            var self = (KeyReadInterceptor)(object)proxy;
+            self._inner = inner;
+            self._beforeRead = beforeRead;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod is { Name: "Query", IsGenericMethod: true }
+                && targetMethod.GetGenericArguments()[0] == typeof(SigningKeyProps))
+                _beforeRead(++_reads);
+            return targetMethod!.Invoke(_inner, BindingFlags.DoNotWrapExceptions, null, args, null);
+        }
     }
 
     private static string FirstLine(string text) => text.Split('\n')[0].Trim();

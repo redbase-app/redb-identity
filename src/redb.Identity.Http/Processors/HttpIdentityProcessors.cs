@@ -7,6 +7,7 @@ using redb.Identity.Contracts.Serialization;
 using redb.Route.Abstractions;
 using redb.Route.Core;
 using redb.Route.Http;
+using redb.Identity.Contracts.Routes;
 
 namespace redb.Identity.Http.Processors;
 
@@ -78,12 +79,6 @@ internal static class HttpIdentityProcessors
         return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Extracts client authentication from HTTP request:
-    /// 1. Basic auth header → client_id + client_secret headers
-    /// 2. Form-encoded body → client_id + client_secret headers (if not already set)
-    /// Also propagates Content-Type for downstream processors.
-    /// </summary>
     private static bool TryDecodeBase64(string value, out byte[] bytes)
     {
         try
@@ -98,6 +93,13 @@ internal static class HttpIdentityProcessors
         }
     }
 
+    /// <summary>
+    /// Names the client of the request for Core: the user part of Basic authentication, else the
+    /// <c>client_id</c> field of a form body, as the exchange property
+    /// <see cref="IdentityRequestProperties.ClientId"/>. The secret is not copied anywhere: OpenIddict reads
+    /// the credentials from the Authorization header and the body itself.
+    /// Also propagates Content-Type for downstream processors.
+    /// </summary>
     internal static Task MapHttpToIdentityHeaders(IExchange e, CancellationToken ct)
     {
         var authHeader = e.In.GetHeader<string>(HttpHeaders.Authorization);
@@ -108,9 +110,7 @@ internal static class HttpIdentityProcessors
         {
             var decoded = Encoding.UTF8.GetString(credentials);
             var parts = decoded.Split(':', 2);
-            e.In.Headers["client_id"] = Uri.UnescapeDataString(parts[0]);
-            if (parts.Length > 1)
-                e.In.Headers["client_secret"] = Uri.UnescapeDataString(parts[1]);
+            e.Properties[IdentityRequestProperties.ClientId] = Uri.UnescapeDataString(parts[0]);
         }
 
         // Propagate Content-Type so OpenIddict handlers can detect form vs JSON
@@ -120,11 +120,11 @@ internal static class HttpIdentityProcessors
 
         // Step 2: form-encoded client authentication (RFC 6749 §2.3.1). OpenIddict reads these
         // from the body itself, so token issuance never needed them as headers — but the audit
-        // envelope (EventDispatchProcessor) attributes events by the client_id header, and until
+        // envelope (EventDispatchProcessor) attributes events by this client id, and until
         // this step existed every form-authenticated client (public PKCE ones included) was
         // audited with client_id NULL. Basic wins when both are present; the body is parsed here
         // without being replaced (MapFormToBody runs later and owns that).
-        if (!e.In.Headers.ContainsKey("client_id")
+        if (!e.Properties.ContainsKey(IdentityRequestProperties.ClientId)
             && contentType?.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true)
         {
             var raw = e.In.Body switch
@@ -137,9 +137,7 @@ internal static class HttpIdentityProcessors
             {
                 var form = ParseFormUrlEncoded(raw);
                 if (form.TryGetValue("client_id", out var cid) && cid is string { Length: > 0 } cidText)
-                    e.In.Headers["client_id"] = cidText;
-                if (form.TryGetValue("client_secret", out var sec) && sec is string { Length: > 0 } secText)
-                    e.In.Headers["client_secret"] = secText;
+                    e.Properties[IdentityRequestProperties.ClientId] = cidText;
             }
         }
 
@@ -147,8 +145,8 @@ internal static class HttpIdentityProcessors
     }
 
     /// <summary>
-    /// Extracts Bearer token from Authorization header and sets it as a header
-    /// for downstream userinfo/introspect processing.
+    /// Extracts the Bearer token from the Authorization header into the exchange property
+    /// <see cref="IdentityRequestProperties.AccessToken"/> for the endpoints that read it.
     /// </summary>
     internal static Task ExtractBearerToken(IExchange e, CancellationToken ct)
     {
@@ -159,7 +157,7 @@ internal static class HttpIdentityProcessors
         var authHeader = e.In.GetHeader<string>(HttpHeaders.Authorization);
         if (authHeader?.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) == true)
         {
-            e.In.Headers["access_token"] = authHeader[7..];
+            e.Properties[IdentityRequestProperties.AccessToken] = authHeader[7..];
         }
 
         return Task.CompletedTask;
@@ -250,7 +248,7 @@ internal static class HttpIdentityProcessors
             var q = segment.IndexOf('?');
             if (q >= 0) segment = segment[..q];
             if (segment.Length > 0)
-                e.In.Headers["client_id"] = Uri.UnescapeDataString(segment);
+                e.Properties[IdentityRequestProperties.ClientId] = Uri.UnescapeDataString(segment);
         }
 
         var method = e.In.GetHeader<string>(HttpHeaders.Method);

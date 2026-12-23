@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using redb.Core;
+using redb.Core.Exceptions;
 using redb.Core.Models.Entities;
 using redb.Core.Query;
 using redb.Identity.Core.Models;
@@ -16,18 +17,13 @@ namespace redb.Identity.Core.Mfa;
 /// <see cref="PropsServerSideOtpStore"/>. Singleton; resolves <see cref="IRedbService"/>
 /// through a fresh DI scope per operation to avoid captive-scope-in-singleton.
 /// <para>
-/// Anti-replay strategy: lookup-then-insert under transaction. The first
-/// <see cref="ConsumeAsync"/> with a given challenge writes a
-/// <see cref="WebAuthnConsumedChallengeProps"/> row; subsequent calls find the row and
-/// return <see cref="WebAuthnConsumeResult.Replay"/>. The lookup-then-insert is run in a
-/// transaction; if the underlying store were to allow concurrent inserts of the same
-/// hash, we'd still have last-writer-wins on the row but both completes would proceed —
-/// to make this race-tight, the calling code (e.g. <c>WebAuthnMfaMethod.CompleteAssert</c>)
-/// is expected to run inside its own outer transaction with <c>LockForUpdateAsync</c> on
-/// the user's <see cref="MfaProps"/> row, so two concurrent ceremonies for the same user
-/// serialize on that lock before reaching here. Cross-user replay is ruled out by the
-/// <c>UserId</c> check in <c>WebAuthnMfaMethod</c> — if attacker submits user A's challenge
-/// against user B's account, the cross-check fails before we get here.
+/// Single use: the first <see cref="ConsumeAsync"/> with a given challenge writes a
+/// <see cref="WebAuthnConsumedChallengeProps"/> row whose unique key is the challenge hash; a later
+/// call finds the row, and a concurrent one fails on the unique key, so both return
+/// <see cref="WebAuthnConsumeResult.Replay"/>. Exactly one completion gets
+/// <see cref="WebAuthnConsumeResult.Ok"/> without relying on a lock of the caller. Cross-user replay
+/// is ruled out by the <c>UserId</c> check in <c>WebAuthnMfaMethod</c> — if attacker submits user A's
+/// challenge against user B's account, the cross-check fails before we get here.
 /// </para>
 /// </summary>
 public sealed class PropsWebAuthnChallengeStore : IWebAuthnChallengeStore
@@ -91,8 +87,21 @@ public sealed class PropsWebAuthnChallengeStore : IWebAuthnChallengeStore
             ExpiresAt = now + ttl,
         });
         row.name = hash;
+        row.ValueUnique = hash;
 
-        await redb.SaveAsync(row).ConfigureAwait(false);
+        try
+        {
+            await redb.SaveAsync(row).ConfigureAwait(false);
+        }
+        catch (RedbUniqueViolationException ex) when (ex.Kind == RedbUniqueViolationKind.ObjectKey)
+        {
+            // Another completion with this challenge inserted between our lookup and our insert.
+            await tx.RollbackAsync().ConfigureAwait(false);
+            _logger.LogWarning(
+                "WebAuthn challenge replay detected (concurrent): hash={Hash} userId={UserId} operation={Op}",
+                hash, userId, operation);
+            return WebAuthnConsumeResult.Replay;
+        }
         await tx.CommitAsync().ConfigureAwait(false);
         return WebAuthnConsumeResult.Ok;
     }

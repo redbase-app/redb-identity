@@ -168,9 +168,9 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PublishesToQueue()
     {
         var message = new Message();
-        message.Headers["client_id"] = "rmq-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "rmq-test-client";
         exchange.Properties["identity-event-type"] = "TestRmqDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "rmq-test" };
 
@@ -200,9 +200,9 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"rmq-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"rmq-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestRmqMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -224,12 +224,12 @@ public class AuditRabbitMqIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new Message();
-        message.Headers["client_id"] = "rmq-fields-client";
         message.Headers["user_id"] = "user-77";
         message.Headers["ip_address"] = "192.168.1.50";
         message.Headers["user_agent"] = "RmqTestAgent/2.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "rmq-fields-client";
         exchange.Properties["identity-event-type"] = "TestRmqFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "rmq-check" };
 

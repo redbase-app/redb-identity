@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Models.Entities;
 using redb.Identity.Core.Models;
+using redb.Identity.Core.Security;
 
 namespace redb.Identity.Core.Mfa;
 
@@ -99,19 +100,13 @@ public sealed class PropsServerSideOtpStore : IServerSideOtpStore
         var key = jti.ToString("N");
         await using var tx = await redb.Context.BeginTransactionAsync().ConfigureAwait(false);
 
-        var row = await redb.Query<MfaOtpProps>()
-            .Where(o => o.Jti == key)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
+        // Locked and read again: the checks below decide on the row no concurrent verification can change.
+        var row = await SingleUseRow.FindLockedAsync<MfaOtpProps>(redb, o => o.Jti == key).ConfigureAwait(false);
         if (row is null)
         {
             await tx.RollbackAsync().ConfigureAwait(false);
             return new OtpVerifyResult(false, "not_found");
         }
-
-        // Serialize concurrent verify attempts against the same row.
-        if (row.key.HasValue)
-            await redb.LockForUpdateAsync(row.key.Value).ConfigureAwait(false);
 
         var p = row.Props;
 

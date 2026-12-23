@@ -5,6 +5,7 @@ using OpenIddict.Abstractions;
 using OpenIddict.Server;
 using redb.Core;
 using redb.Core.Query;
+using redb.Identity.Contracts.Routes;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Services;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -49,20 +50,9 @@ internal sealed class AttachSessionPrincipalHandler
         if (exchange is null)
             return;
 
-        // Check for session_user_id (set by SessionCookieProcessors.ReadSessionCookie)
-        if (!exchange.In.Headers.TryGetValue("session_user_id", out var rawUserId) ||
-            rawUserId is not long userId)
-        {
-            // Also try string representation (from header)
-            if (rawUserId is string userIdStr && long.TryParse(userIdStr, out userId))
-            {
-                // parsed OK
-            }
-            else
-            {
-                return; // No session — HandleAuthorizationRequestHandler will reject with login_required
-            }
-        }
+        // The session user, set by the HTTP facade from the session cookie (SessionCookieProcessors.ReadSessionCookie).
+        if (IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.SessionUserId) is not { } userId)
+            return; // No session — HandleAuthorizationRequestHandler will reject with login_required
 
         var redb = _sp.GetService<IRedbService>();
         if (redb is null)
@@ -74,11 +64,8 @@ internal sealed class AttachSessionPrincipalHandler
         long sessionIdForLookup = 0;
         DateTimeOffset? sessionCreatedAt = null;
 
-        if (exchange.In.Headers.TryGetValue("session_id", out var rawSessionId))
+        if (IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.SessionId) is { } sessionId)
         {
-            long sessionId = rawSessionId is long sid ? sid :
-                rawSessionId is string sidStr && long.TryParse(sidStr, out var parsed) ? parsed : 0;
-
             if (sessionId > 0)
             {
                 sessionIdForLookup = sessionId;

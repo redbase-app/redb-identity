@@ -161,9 +161,9 @@ public class AuditAmqpIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PublishesToQueue()
     {
         var message = new redb.Route.Core.Message();
-        message.Headers["client_id"] = "amqp-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "amqp-test-client";
         exchange.Properties["identity-event-type"] = "TestAmqpDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "amqp-test" };
 
@@ -189,9 +189,9 @@ public class AuditAmqpIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new redb.Route.Core.Message();
-            message.Headers["client_id"] = $"amqp-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"amqp-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestAmqpMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -213,12 +213,12 @@ public class AuditAmqpIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new redb.Route.Core.Message();
-        message.Headers["client_id"] = "amqp-fields-client";
         message.Headers["user_id"] = "user-66";
         message.Headers["ip_address"] = "10.20.0.1";
         message.Headers["user_agent"] = "AmqpTestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "amqp-fields-client";
         exchange.Properties["identity-event-type"] = "TestAmqpFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "amqp-check" };
 

@@ -1,4 +1,5 @@
 using System.Net;
+using redb.Identity.Contracts.Routes;
 using redb.Identity.Http.Security;
 using redb.Route.Abstractions;
 using redb.Route.Core;
@@ -95,12 +96,7 @@ internal static class ConsentPageProcessors
         IExchange e, CancellationToken ct, SessionTicketService ticketService, IdentityTransportOptions opts)
     {
         // Session first, body shape second — a non-form body must not slip past the gate.
-        long userId = 0;
-        if (e.In.Headers.TryGetValue(SessionCookieProcessors.SessionUserIdHeader, out var hdr))
-        {
-            if (hdr is long hl) userId = hl;
-            else if (hdr is string hs && long.TryParse(hs, out var hp)) userId = hp;
-        }
+        var userId = IdentityRequestProperties.GetLong(e.Properties, IdentityRequestProperties.SessionUserId) ?? 0;
 
         if (userId <= 0)
             return RejectConsent(e, opts, HttpStatusCode.Unauthorized, "Sign in required",

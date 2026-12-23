@@ -128,9 +128,9 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PushesToList()
     {
         var message = new Message();
-        message.Headers["client_id"] = "redis-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "redis-test-client";
         exchange.Properties["identity-event-type"] = "TestRedisDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "redis-test" };
 
@@ -160,9 +160,9 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"redis-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"redis-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestRedisMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -185,12 +185,12 @@ public class AuditRedisIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new Message();
-        message.Headers["client_id"] = "redis-fields-client";
         message.Headers["user_id"] = "user-99";
         message.Headers["ip_address"] = "10.10.0.1";
         message.Headers["user_agent"] = "RedisTestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "redis-fields-client";
         exchange.Properties["identity-event-type"] = "TestRedisFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "redis-check" };
 

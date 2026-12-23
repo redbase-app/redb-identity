@@ -28,10 +28,19 @@ public sealed class OutboundUrlGuardTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    [InlineData("/relative/path")]
     [InlineData("not a url")]
     public void Rejects_non_absolute(string? url)
         => Check(url).Should().Be(OutboundUrlGuard.Rejection.NotAbsolute);
+
+    /// <summary>
+    /// A rooted path is refused on every platform, for a reason that depends on it: Windows does not
+    /// parse it as an absolute URI, Unix parses it as <c>file:///relative/path</c> and the scheme check
+    /// refuses it. Either way nothing is resolved or fetched.
+    /// </summary>
+    [Fact]
+    public void Rejects_rooted_path()
+        => Check("/relative/path").Should().BeOneOf(
+            OutboundUrlGuard.Rejection.NotAbsolute, OutboundUrlGuard.Rejection.SchemeNotAllowed);
 
     [Theory]
     [InlineData("file:///etc/passwd")]

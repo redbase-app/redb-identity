@@ -49,7 +49,7 @@ public class RecoveryCodeHashingTests
     {
         var normalized = code.Replace("-", "", StringComparison.Ordinal).ToUpperInvariant();
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return Convert.ToHexStringLower(bytes);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
     private void SetupSingleProps(long userId, MfaProps props)
