@@ -250,9 +250,9 @@ public class AuditIbmMqIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PublishesToQueue()
     {
         var message = new Message();
-        message.Headers["client_id"] = "wmq-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "wmq-test-client";
         exchange.Properties["identity-event-type"] = "TestWmqDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "wmq-test" };
 
@@ -279,9 +279,9 @@ public class AuditIbmMqIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"wmq-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"wmq-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestWmqMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -304,12 +304,12 @@ public class AuditIbmMqIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new Message();
-        message.Headers["client_id"] = "wmq-fields-client";
         message.Headers["user_id"] = "user-99";
         message.Headers["ip_address"] = "172.16.0.1";
         message.Headers["user_agent"] = "WmqTestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "wmq-fields-client";
         exchange.Properties["identity-event-type"] = "TestWmqFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "wmq-check" };
 

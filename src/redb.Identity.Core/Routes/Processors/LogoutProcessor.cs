@@ -50,14 +50,14 @@ internal sealed class LogoutProcessor : IProcessor
         var redb = _context.GetRedbService(_redbName, exchange);
 
         // The subject of a logout is the browser's own OP session: the user and session ids that
-        // ReadSessionCookie decoded from the verified session ticket into the exchange headers (the facade
-        // strips those header names off the request first, so they are ours). Nothing in the request body
+        // ReadSessionCookie decoded from the verified session ticket into exchange properties (no request
+        // header can set them). Nothing in the request body
         // chooses the user. This endpoint is reachable only through the public HTTP facade, where a body
         // value is the caller's word; reading "userId" from it let an anonymous POST sign any user out of
         // every session and notify every relying party. Signing another user out is an operator action and
         // goes through ManageSessions ("logout"), behind the management gate.
-        var userId = HeaderLong(exchange, "session_user_id");
-        var sessionId = HeaderLong(exchange, "session_id");
+        var userId = IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.SessionUserId) ?? 0;
+        var sessionId = IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.SessionId) ?? 0;
         var idTokenHint = BodyString(exchange, "id_token_hint");
 
         if (userId <= 0)
@@ -275,17 +275,6 @@ internal sealed class LogoutProcessor : IProcessor
         if (session.Props.ApplicationObjectId > 0)
             applications.Add(session.Props.ApplicationObjectId);
         return applications;
-    }
-
-    private static long HeaderLong(IExchange exchange, string name)
-    {
-        if (!exchange.In.Headers.TryGetValue(name, out var raw)) return 0;
-        return raw switch
-        {
-            long value => value,
-            string text when long.TryParse(text, out var parsed) => parsed,
-            _ => 0,
-        };
     }
 
     private static string? BodyString(IExchange exchange, string name) => exchange.In.Body switch

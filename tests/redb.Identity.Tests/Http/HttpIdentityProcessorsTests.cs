@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using NSubstitute;
+using redb.Identity.Contracts.Routes;
 using redb.Identity.Http.Processors;
 using redb.Route.Abstractions;
 using redb.Route.Core;
@@ -13,7 +14,7 @@ public class HttpIdentityProcessorsTests
     // ── MapHttpToIdentityHeaders ──
 
     [Fact]
-    public async Task MapHttpToIdentityHeaders_BasicAuth_SetsClientIdAndSecret()
+    public async Task MapHttpToIdentityHeaders_BasicAuth_NamesTheClient_AndCopiesNoSecret()
     {
         var exchange = CreateExchange();
         var encoded = Convert.ToBase64String("my-client:my-secret"u8);
@@ -21,8 +22,9 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.MapHttpToIdentityHeaders(exchange, CancellationToken.None);
 
-        exchange.In.GetHeader<string>("client_id").Should().Be("my-client");
-        exchange.In.GetHeader<string>("client_secret").Should().Be("my-secret");
+        exchange.Properties[IdentityRequestProperties.ClientId].Should().Be("my-client");
+        exchange.In.Headers.Should().NotContainKey("client_id").And.NotContainKey("client_secret");
+        exchange.Properties.Values.Should().NotContain("my-secret");
     }
 
     [Fact]
@@ -34,8 +36,8 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.MapHttpToIdentityHeaders(exchange, CancellationToken.None);
 
-        exchange.In.GetHeader<string>("client_id").Should().Be("client-only");
-        exchange.In.Headers.ContainsKey("client_secret").Should().BeFalse();
+        exchange.Properties[IdentityRequestProperties.ClientId].Should().Be("client-only");
+        exchange.In.Headers.Should().NotContainKey("client_secret");
     }
 
     [Fact]
@@ -47,8 +49,7 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.MapHttpToIdentityHeaders(exchange, CancellationToken.None);
 
-        exchange.In.GetHeader<string>("client_id").Should().Be("client:id");
-        exchange.In.GetHeader<string>("client_secret").Should().Be("secret&value");
+        exchange.Properties[IdentityRequestProperties.ClientId].Should().Be("client:id");
     }
 
     [Fact]
@@ -57,7 +58,7 @@ public class HttpIdentityProcessorsTests
         var exchange = CreateExchange();
         await HttpIdentityProcessors.MapHttpToIdentityHeaders(exchange, CancellationToken.None);
 
-        exchange.In.Headers.ContainsKey("client_id").Should().BeFalse();
+        exchange.Properties.Should().NotContainKey(IdentityRequestProperties.ClientId);
     }
 
     [Fact]
@@ -81,7 +82,7 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.ExtractBearerToken(exchange, CancellationToken.None);
 
-        exchange.In.GetHeader<string>("access_token").Should().Be("eyJhbGciOiJSUzI1NiJ9.test");
+        exchange.Properties[IdentityRequestProperties.AccessToken].Should().Be("eyJhbGciOiJSUzI1NiJ9.test");
     }
 
     [Fact]
@@ -92,7 +93,7 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.ExtractBearerToken(exchange, CancellationToken.None);
 
-        exchange.In.GetHeader<string>("access_token").Should().Be("my-token");
+        exchange.Properties[IdentityRequestProperties.AccessToken].Should().Be("my-token");
     }
 
     [Fact]
@@ -103,7 +104,7 @@ public class HttpIdentityProcessorsTests
 
         await HttpIdentityProcessors.ExtractBearerToken(exchange, CancellationToken.None);
 
-        exchange.In.Headers.ContainsKey("access_token").Should().BeFalse();
+        exchange.Properties.Should().NotContainKey(IdentityRequestProperties.AccessToken);
     }
 
     // ── MapQueryToBody ──

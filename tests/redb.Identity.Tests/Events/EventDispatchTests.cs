@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging;
@@ -38,7 +39,7 @@ public class EventDispatchTests
             ["clientId"] = "my-app",
             ["grantType"] = "client_credentials"
         };
-        exchange.In.Headers["client_id"] = "my-app";
+        exchange.Properties[IdentityRequestProperties.ClientId] = "my-app";
 
         await _processor.Process(exchange);
 
@@ -96,7 +97,7 @@ public class EventDispatchTests
         exchange.In.Headers["Authorization"] = "Bearer eyJhbGciOi.token.sig";
         exchange.In.Headers["User-Agent"] = "curl/8.0";
         exchange.In.Headers["grant_type"] = "client_credentials";
-        exchange.In.Headers["client_id"] = "app1";
+        exchange.Properties[IdentityRequestProperties.ClientId] = "app1";
         exchange.In.Headers["client_secret"] = "s3cret";
         // The business route's response is on Out of the copy.
         exchange.Out = new TestMessage { Body = "{\"access_token\":\"eyJhbGciOi.token.sig\"}" };
@@ -184,7 +185,7 @@ public class EventDispatchTests
     {
         var exchange = new TestExchange();
         exchange.Properties["identity-event-type"] = "PasswordChanged";
-        exchange.In.Headers["client_id"] = "admin-panel";
+        exchange.Properties[IdentityRequestProperties.ClientId] = "admin-panel";
         exchange.In.Headers["user_id"] = "42";
 
         await _processor.Process(exchange);
@@ -232,7 +233,7 @@ public class EventDispatchTests
         {
             ["Login"] = "testuser"
         };
-        exchange.In.Headers["client_id"] = "admin";
+        exchange.Properties[IdentityRequestProperties.ClientId] = "admin";
         exchange.In.Headers["user_id"] = "7";
         exchange.In.Headers["ip_address"] = "10.0.0.1";
         exchange.In.Headers["user_agent"] = "curl/8.0";
@@ -325,7 +326,7 @@ public class EventDispatchTests
     {
         var exchange = new TestExchange();
         exchange.Properties["identity-event-type"] = "TokenIssued";
-        exchange.In.Headers["client_id"] = "app1";
+        exchange.Properties[IdentityRequestProperties.ClientId] = "app1";
 
         await _processor.Process(exchange);
 

@@ -211,6 +211,8 @@ public abstract class IdentityControllerBase : RedbController
         CopyHeader(innerSrc, outerOut, "Location");
         CopyHeader(innerSrc, outerOut, "ETag");
         CopyHeader(innerSrc, outerOut, "Cache-Control");
+        CopyHeader(innerSrc, outerOut, "Pragma");
+        CopyHeader(innerSrc, outerOut, "Content-Disposition");
         CopyHeader(innerSrc, outerOut, "Retry-After");
     }
 

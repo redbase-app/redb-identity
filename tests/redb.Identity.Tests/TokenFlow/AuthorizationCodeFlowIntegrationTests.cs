@@ -179,13 +179,9 @@ public class AuthorizationCodeFlowIntegrationTests
             ["code_challenge_method"] = "S256"
         };
 
-        // Use a non-existent user ID in the session header
-        var headers = new Dictionary<string, object?>
-        {
-            ["session_user_id"] = -99999L,
-            ["session_username"] = "nonexistent"
-        };
-        var exchange = await _fx.RequestWithHeaders(IdentityEndpoints.Authorize, body, headers);
+        // A session of a user that does not exist.
+        var exchange = await _fx.RequestWithHeaders(IdentityEndpoints.Authorize, body, new Dictionary<string, object?>(),
+            properties: ProductionBootstrapFixture.SessionProperties(-99999L, "nonexistent"));
         var result = exchange.HasOut ? exchange.Out!.Body : exchange.In.Body;
         var response = result.Should().BeOfType<Dictionary<string, object?>>().Subject;
 

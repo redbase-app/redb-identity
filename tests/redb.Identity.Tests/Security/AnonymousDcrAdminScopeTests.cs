@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -100,7 +101,7 @@ public class AnonymousDcrAdminScopeTests
             GrantTypes = ["client_credentials"],
             Scope = scope,
         };
-        if (bearer is not null) exchange.In.Headers["access_token"] = bearer;
+        if (bearer is not null) exchange.Properties[IdentityRequestProperties.AccessToken] = bearer;
         return exchange;
     }
 
@@ -198,6 +199,74 @@ public class AnonymousDcrAdminScopeTests
 
         (exchange.Out!.Body as IDictionary<string, object?>)?.ContainsKey("error").Should().NotBe(true,
             "a blank token means open registration, and open registration serves self-service scopes");
+    }
+
+    [Theory]
+    [InlineData("password_reset_uris")]
+    [InlineData("email_verify_uris")]
+    [InlineData("change_email_uris")]
+    public async Task Open_registration_refuses_the_landing_addresses_of_account_mails(string field)
+    {
+        SetupManager();
+        var exchange = WithLandingAddress(field, "https://app.example.com/landing");
+
+        await CreateProcessor(Permissive()).Process(exchange);
+
+        ErrorBody(exchange)["error"]!.ToString().Should().Be("invalid_client_metadata");
+        ErrorBody(exchange)["error_description"]!.ToString().Should().Contain(field)
+            .And.Contain("require an authenticated registration");
+        await _manager.DidNotReceive().CreateAsync(Arg.Any<object>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _manager.DidNotReceive().CreateAsync(Arg.Any<object>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("password_reset_uris", "https://app.example.com/landing")]
+    [InlineData("email_verify_uris", "http://localhost:5173/#/verify")]
+    [InlineData("change_email_uris", "https://app.example.com/landing?lang=en")]
+    public async Task An_authenticated_registration_may_name_them(string field, string address)
+    {
+        SetupManager();
+        var exchange = WithLandingAddress(field, address, bearer: InitialAccessToken);
+
+        await CreateProcessor(Permissive(InitialAccessToken)).Process(exchange);
+
+        // The answer repeats what was stored on the client.
+        var body = (IDictionary<string, object?>)exchange.Out!.Body!;
+        body.Should().NotContainKey("error").And.ContainKey(field);
+        ((System.Text.Json.JsonElement)body[field]!).EnumerateArray().Select(e => e.GetString()).Should().Equal(address);
+    }
+
+    [Theory]
+    [InlineData("password_reset_uris", "/landing")]
+    [InlineData("email_verify_uris", "javascript:void(0)")]
+    [InlineData("change_email_uris", "https://user@app.example.com/landing")]
+    [InlineData("password_reset_uris", "https://*.example.com/landing")]
+    [InlineData("password_reset_uris", "")]
+    public async Task An_authenticated_registration_names_absolute_web_addresses_only(string field, string address)
+    {
+        SetupManager();
+        var exchange = WithLandingAddress(field, address, bearer: InitialAccessToken);
+
+        await CreateProcessor(Permissive(InitialAccessToken)).Process(exchange);
+
+        ErrorBody(exchange)["error"]!.ToString().Should().Be("invalid_client_metadata");
+        ErrorBody(exchange)["error_description"]!.ToString().Should().Contain(field);
+        await _manager.DidNotReceive().CreateAsync(Arg.Any<object>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _manager.DidNotReceive().CreateAsync(Arg.Any<object>(), Arg.Any<CancellationToken>());
+    }
+
+    private static TestExchange WithLandingAddress(string field, string address, string? bearer = null)
+    {
+        var exchange = Registration("openid", bearer);
+        var request = (DynamicRegistrationRequest)exchange.In.Body!;
+        switch (field)
+        {
+            case "password_reset_uris": request.PasswordResetUris = [address]; break;
+            case "email_verify_uris": request.EmailVerifyUris = [address]; break;
+            case "change_email_uris": request.ChangeEmailUris = [address]; break;
+            default: throw new ArgumentOutOfRangeException(nameof(field), field, null);
+        }
+        return exchange;
     }
 
     /// <summary>

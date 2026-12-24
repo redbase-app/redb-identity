@@ -215,10 +215,8 @@ public class DeviceCodeFlowIntegrationTests
         var verifyExchange = await _fx.RequestWithHeaders(
             IdentityEndpoints.Verification,
             verifyBody,
-            new Dictionary<string, object?>
-            {
-                ["access_token"] = accessToken
-            });
+            new Dictionary<string, object?>(),
+            properties: new Dictionary<string, object?> { [IdentityRequestProperties.AccessToken] = accessToken });
 
         var verifyResponse = (verifyExchange.Out?.Body as Dictionary<string, object?>)!;
         verifyResponse.Should().NotBeNull();
@@ -264,10 +262,8 @@ public class DeviceCodeFlowIntegrationTests
         var verifyExchange = await _fx.RequestWithHeaders(
             IdentityEndpoints.Verification,
             verifyBody,
-            new Dictionary<string, object?>
-            {
-                ["access_token"] = "not-a-valid-jwt"
-            });
+            new Dictionary<string, object?>(),
+            properties: new Dictionary<string, object?> { [IdentityRequestProperties.AccessToken] = "not-a-valid-jwt" });
 
         var verifyResponse = (verifyExchange.Out?.Body as Dictionary<string, object?>)!;
         verifyResponse.Should().NotBeNull();
@@ -304,10 +300,8 @@ public class DeviceCodeFlowIntegrationTests
         var verifyExchange = await _fx.RequestWithHeaders(
             IdentityEndpoints.Verification,
             verifyBody,
-            new Dictionary<string, object?>
-            {
-                ["access_token"] = tampered
-            });
+            new Dictionary<string, object?>(),
+            properties: new Dictionary<string, object?> { [IdentityRequestProperties.AccessToken] = tampered });
 
         var verifyResponse = (verifyExchange.Out?.Body as Dictionary<string, object?>)!;
         verifyResponse.Should().NotBeNull();

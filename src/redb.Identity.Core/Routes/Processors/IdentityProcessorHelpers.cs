@@ -456,6 +456,25 @@ internal static partial class IdentityProcessorHelpers
             : $"The back-channel logout URI is not accepted: {Services.OutboundUrlGuard.Describe(rejection)}";
     }
 
+    /// <summary>
+    /// The addresses an account e-mail may link to: absolute http or https, no wildcard and no user info. A
+    /// fragment is allowed, because a single-page application may route by it.
+    /// </summary>
+    public static string? ValidateLandingUris(IReadOnlyCollection<string> uris, string fieldName)
+    {
+        foreach (var u in uris)
+        {
+            if (string.IsNullOrEmpty(u) || !Uri.IsWellFormedUriString(u, UriKind.Absolute)
+                || !Uri.TryCreate(u, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("https" or "http"))
+                return $"{fieldName} must hold absolute http or https addresses: {u}";
+            if (parsed.UserInfo.Length > 0)
+                return $"User info is not allowed in {fieldName}: {u}";
+            if (u.Contains('*'))
+                return $"Wildcards are not allowed in {fieldName}: {u}";
+        }
+        return null;
+    }
+
     /// <summary>At most this many <c>request_uris</c> per client.</summary>
     public const int MaxRequestUris = 20;
 

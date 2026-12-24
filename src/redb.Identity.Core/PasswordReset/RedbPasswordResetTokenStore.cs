@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Models.Entities;
 using redb.Identity.Core.Models;
+using redb.Identity.Core.Security;
 using redb.Identity.Core.Services;
 
 namespace redb.Identity.Core.PasswordReset;
@@ -100,19 +101,13 @@ public sealed class RedbPasswordResetTokenStore : IPasswordResetTokenStore
         var key = jti.ToString("N");
         await using var tx = await redb.Context.BeginTransactionAsync().ConfigureAwait(false);
 
-        var row = await redb.Query<PasswordResetTokenProps>()
-            .Where(o => o.Jti == key)
-            .FirstOrDefaultAsync()
-            .ConfigureAwait(false);
+        // Locked and read again: the checks below decide on the row no concurrent verification can change.
+        var row = await SingleUseRow.FindLockedAsync<PasswordResetTokenProps>(redb, o => o.Jti == key).ConfigureAwait(false);
         if (row is null)
         {
             await tx.RollbackAsync().ConfigureAwait(false);
             return new PasswordResetVerifyResult(false, 0, "not_found");
         }
-
-        // Serialize concurrent verify attempts against the same row.
-        if (row.key.HasValue)
-            await redb.LockForUpdateAsync(row.key.Value).ConfigureAwait(false);
 
         var p = row.Props;
         var now = _timeProvider.GetUtcNow();

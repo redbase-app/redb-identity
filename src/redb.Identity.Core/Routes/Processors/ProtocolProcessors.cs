@@ -32,7 +32,7 @@ internal sealed class TokenEndpointProcessor : IProcessor
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokenIssued;
         exchange.Properties["identity-event-data"] = new
         {
-            ClientId = exchange.In.GetHeader<string>("client_id"),
+            ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
             GrantType = exchange.In.GetHeader<string>("grant_type"),
             Timestamp = _timeProvider.GetUtcNow()
         };

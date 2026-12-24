@@ -183,9 +183,9 @@ public class AuditKafkaIntegrationTests : IAsyncLifetime
     public async Task DirectEventSend_PublishesToTopic()
     {
         var message = new Message();
-        message.Headers["client_id"] = "kafka-test-client";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "kafka-test-client";
         exchange.Properties["identity-event-type"] = "TestKafkaDirect";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["info"] = "kafka-test" };
 
@@ -209,9 +209,9 @@ public class AuditKafkaIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 3; i++)
         {
             var message = new Message();
-            message.Headers["client_id"] = $"kafka-multi-{i}";
 
             var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+            exchange.Properties[IdentityRequestProperties.ClientId] = $"kafka-multi-{i}";
             exchange.Properties["identity-event-type"] = "TestKafkaMulti";
             exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["idx"] = i };
 
@@ -231,12 +231,12 @@ public class AuditKafkaIntegrationTests : IAsyncLifetime
     public async Task EventMessage_ContainsIdentityEventPayload()
     {
         var message = new Message();
-        message.Headers["client_id"] = "kafka-fields-client";
         message.Headers["user_id"] = "user-88";
         message.Headers["ip_address"] = "172.16.0.10";
         message.Headers["user_agent"] = "KafkaTestAgent/1.0";
 
         var exchange = new Exchange(message) { Pattern = ExchangePattern.InOnly };
+        exchange.Properties[IdentityRequestProperties.ClientId] = "kafka-fields-client";
         exchange.Properties["identity-event-type"] = "TestKafkaFields";
         exchange.Properties["identity-event-data"] = new Dictionary<string, object?> { ["action"] = "kafka-check" };
 

@@ -2,6 +2,7 @@ using redb.Identity.Http.Security;
 using redb.Route.Abstractions;
 using redb.Route.Http;
 using redb.Identity.Contracts.Configuration;
+using redb.Identity.Contracts.Routes;
 
 namespace redb.Identity.Http.Processors;
 
@@ -12,15 +13,15 @@ namespace redb.Identity.Http.Processors;
 internal static class SessionCookieProcessors
 {
     internal const string DefaultCookieName = "redb.identity.session";
-    internal const string SessionUserIdHeader = "session_user_id";
-    internal const string SessionUsernameHeader = "session_username";
-    internal const string SessionIdHeader = "session_id";
+    internal const string SessionUserIdProperty = IdentityRequestProperties.SessionUserId;
+    internal const string SessionUsernameProperty = IdentityRequestProperties.SessionUsername;
+    internal const string SessionIdProperty = IdentityRequestProperties.SessionId;
 
     // Re-authentication marker (prompt=login / max_age). A DataProtection-signed cookie carrying
     // the instant re-auth was forced; on the return trip the authorize handler compares it to the
     // session's auth_time to decide whether the End-User re-authenticated. See HandleReauthCookie.
     internal const string ReauthCookieName = "redb.identity.reauth";
-    internal const string ReauthMarkedSidHeader = "reauth_marked_sid"; // in: session id active when re-auth was forced (0 = none)
+    internal const string ReauthMarkedSidProperty = IdentityRequestProperties.ReauthMarkedSid; // in: session id active when re-auth was forced (0 = none)
     internal const string ReauthSetProperty = "reauth_set";           // out: exchange prop = session id to mark (long)
     internal const string ReauthClearProperty = "reauth_clear";       // out: exchange prop = true
     private static readonly TimeSpan ReauthMarkerMaxAge = TimeSpan.FromMinutes(10);
@@ -61,8 +62,8 @@ internal static class SessionCookieProcessors
     }
 
     /// <summary>
-    /// Reads the session cookie from the HTTP request, decrypts it, and sets
-    /// <c>session_user_id</c> and <c>session_username</c> headers on the exchange.
+    /// Reads the session cookie from the HTTP request, decrypts it, and sets the session user, login
+    /// and session id as exchange properties (<see cref="IdentityRequestProperties"/>), never as headers.
     /// Must run before routing to the authorize endpoint. Tries both the bare name
     /// and the <c>__Host-</c> prefixed variant so deployments can flip
     /// <see cref="IdentityCookieOptions.UseHostPrefix"/> without a forced re-login window.
@@ -86,7 +87,7 @@ internal static class SessionCookieProcessors
         {
             var reauth = ticketService.UnprotectReauth(reauthValue, ReauthMarkerMaxAge);
             if (reauth.HasValue)
-                e.In.Headers[ReauthMarkedSidHeader] = reauth.Value.MarkedSessionId;
+                e.Properties[ReauthMarkedSidProperty] = reauth.Value.MarkedSessionId;
         }
 
         var (prefixed, bare) = IdentityCookieFormatter.Candidates(bareCookieName);
@@ -99,10 +100,10 @@ internal static class SessionCookieProcessors
         if (ticket is null)
             return Task.CompletedTask;
 
-        e.In.Headers[SessionUserIdHeader] = ticket.UserId;
-        e.In.Headers[SessionUsernameHeader] = ticket.Username;
+        e.Properties[SessionUserIdProperty] = ticket.UserId;
+        e.Properties[SessionUsernameProperty] = ticket.Username;
         if (ticket.SessionId > 0)
-            e.In.Headers[SessionIdHeader] = ticket.SessionId;
+            e.Properties[SessionIdProperty] = ticket.SessionId;
 
         return Task.CompletedTask;
     }

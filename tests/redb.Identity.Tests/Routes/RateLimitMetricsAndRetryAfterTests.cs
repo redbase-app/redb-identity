@@ -143,7 +143,7 @@ public sealed class RateLimitMetricsAndRetryAfterTests
         };
         using var store = new InMemoryRateLimitStore();
         var sp = BuildSp(rl, store, metrics);
-        var p = new LoginFailureRecorderProcessor(sp);
+        var p = new LoginFailureRecorderProcessor(sp, AnsweredLogin.Instance);
 
         // Two failures below ceiling — no rejection.
         await p.Process(MakeLoginExchange("1.1.1.1", "alice", success: false));

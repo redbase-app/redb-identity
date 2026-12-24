@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.DataProtection;
 using redb.Identity.Core.Configuration;
@@ -25,7 +26,7 @@ public class SessionCookieProcessorsTests
     // ── ReadSessionCookie ──
 
     [Fact]
-    public async Task ReadSessionCookie_ValidCookie_SetsHeaders()
+    public async Task ReadSessionCookie_ValidCookie_SetsSessionProperties()
     {
         var ticket = _ticketService.Protect(42, 100, "admin");
         var exchange = CreateExchange();
@@ -33,9 +34,10 @@ public class SessionCookieProcessorsTests
 
         await SessionCookieProcessors.ReadSessionCookie(exchange, CancellationToken.None, _ticketService, _maxAge, SessionCookieProcessors.DefaultCookieName);
 
-        exchange.In.GetHeader<long>("session_user_id").Should().Be(42);
-        exchange.In.GetHeader<string>("session_username").Should().Be("admin");
-        exchange.In.GetHeader<long>("session_id").Should().Be(100);
+        exchange.Properties[IdentityRequestProperties.SessionUserId].Should().Be(42L);
+        exchange.Properties[IdentityRequestProperties.SessionUsername].Should().Be("admin");
+        exchange.Properties[IdentityRequestProperties.SessionId].Should().Be(100L);
+        exchange.In.Headers.Should().NotContainKey("session_user_id").And.NotContainKey("session_username").And.NotContainKey("session_id");
     }
 
     [Fact]
@@ -45,7 +47,7 @@ public class SessionCookieProcessorsTests
 
         await SessionCookieProcessors.ReadSessionCookie(exchange, CancellationToken.None, _ticketService, _maxAge, SessionCookieProcessors.DefaultCookieName);
 
-        exchange.In.Headers.ContainsKey("session_user_id").Should().BeFalse();
+        exchange.Properties.Should().NotContainKey(IdentityRequestProperties.SessionUserId);
     }
 
     [Fact]
@@ -56,7 +58,7 @@ public class SessionCookieProcessorsTests
 
         await SessionCookieProcessors.ReadSessionCookie(exchange, CancellationToken.None, _ticketService, _maxAge, SessionCookieProcessors.DefaultCookieName);
 
-        exchange.In.Headers.ContainsKey("session_user_id").Should().BeFalse();
+        exchange.Properties.Should().NotContainKey(IdentityRequestProperties.SessionUserId);
     }
 
     [Fact]
@@ -68,7 +70,7 @@ public class SessionCookieProcessorsTests
 
         await SessionCookieProcessors.ReadSessionCookie(exchange, CancellationToken.None, _ticketService, _maxAge, SessionCookieProcessors.DefaultCookieName);
 
-        exchange.In.GetHeader<long>("session_user_id").Should().Be(7);
+        exchange.Properties[IdentityRequestProperties.SessionUserId].Should().Be(7L);
     }
 
     // ── WriteSessionCookie ──

@@ -30,7 +30,7 @@ namespace redb.Identity.Core.Keys;
 /// </summary>
 public sealed class PropsSigningKeyStore : ISigningKeyStore
 {
-    private const string ProtectorPurpose = "redb.identity.signing-keys.v1";
+    internal const string ProtectorPurpose = "redb.identity.signing-keys.v1";
     private static readonly TimeSpan DefaultKeyLifetime = TimeSpan.FromDays(90);
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -141,7 +141,8 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         // own NotAfter passes - the handover for relying parties that cached the JWKS. RetireAsync is the explicit
         // "stop trusting it now" step. Two rotations at once (or a rotation racing the heal or the rotation job)
         // end with one active key: the loser mints nothing and returns the winner's key.
-        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, DateTimeOffset.UtcNow)
+        var newest = await NewestAsync(redb, keyKind).ConfigureAwait(false);
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, DateTimeOffset.UtcNow, newest)
             .ConfigureAwait(false);
         if (!minted.Won)
         {
@@ -180,14 +181,16 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         if (row is null) return false;
 
         var now = DateTimeOffset.UtcNow;
-        if (row.Props.NotAfter <= now)
+        var retired = await UpdateLockedAsync(redb, row.Id, p =>
         {
-            // Already retired — idempotent no-op.
+            // Already retired: idempotent no-op.
+            if (p.NotAfter <= now) return false;
+            p.NotAfter = now;
+            p.IsActive = false;
             return true;
-        }
-        row.Props.NotAfter = now;
-        row.Props.IsActive = false;
-        await redb.SaveAsync(row).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        if (!retired)
+            return true;
 
         InvalidateOpenIddictOptionsCache(scope.ServiceProvider);
 
@@ -233,7 +236,9 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         // active row" let a store whose active key had lapsed look bootstrapped: nothing was minted, the
         // working set (GetAllAsync) was empty, and OpenIddict could neither sign nor build its options.
         // A successor the rotation job published ahead of use is active with its window still to come; it
-        // counts, so the heal never mints next to it.
+        // counts, so the heal never mints next to it. The newest row is read before that check: a successor
+        // another node writes after it makes this one's write lose (MintSuccessorAsync).
+        var newest = await NewestAsync(redb, keyKind).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var hasUsable = await redb.Query<SigningKeyProps>()
             .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
@@ -242,7 +247,7 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         if (hasUsable)
             return;
 
-        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, now).ConfigureAwait(false);
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, now, newest).ConfigureAwait(false);
         if (!minted.Won)
         {
             _logger.LogInformation(
@@ -278,6 +283,9 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .GetRequiredService<IDataProtectionProvider>()
             .CreateProtector(ProtectorPurpose);
 
+        // The newest row is read before the active key is found due: a successor another node writes after this
+        // read makes this node's write lose, so the due key gets one successor however many nodes find it due.
+        var newest = await NewestAsync(redb, keyKind).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var active = (await redb.Query<SigningKeyProps>()
                 .Where(k => k.KeyKind == keyKind && k.IsActive && k.NotAfter > now)
@@ -294,7 +302,7 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         var takeOver = now + publishAhead;
         if (active.Props.NotAfter < takeOver) takeOver = active.Props.NotAfter;
 
-        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, takeOver)
+        var minted = await MintSuccessorAsync(scope.ServiceProvider, redb, protector, keyKind, takeOver, newest)
             .ConfigureAwait(false);
         if (!minted.Won)
             return null;
@@ -325,23 +333,26 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
         return rows.Select(r => r.Props.Kid).ToHashSet(StringComparer.Ordinal);
     }
 
-    private sealed record MintResult(bool Won, RedbObject<SigningKeyProps> Row, string? PredecessorKid, int Demoted);
+    internal sealed record MintResult(bool Won, RedbObject<SigningKeyProps> Row, string? PredecessorKid, int Demoted);
 
     /// <summary>
     /// Writes a new active key of <paramref name="keyKind"/> whose window starts at <paramref name="notBefore"/>,
     /// then demotes every other active key of the kind.
     /// <para>
-    /// The conditional write: the new row's object key names the row it succeeds - the newest row of the kind,
-    /// or none in an empty store - so every writer that finds the same state writes the same key and the
-    /// database lets exactly one in. A writer that loses mints nothing and demotes nothing; it gets the winner's
+    /// The conditional write: the new row's object key names the row it succeeds - <paramref name="newest"/>, the
+    /// newest row of the kind as the caller read it before deciding to mint, or none in an empty store - so every
+    /// writer that decided on the same state writes the same key and the database lets exactly one in. The caller
+    /// reads it before its decision, never after: a writer that read it after another node's successor landed
+    /// would name that successor, get in, and leave a second successor of the same key.
+    /// A writer that loses mints nothing and demotes nothing; it gets the winner's
     /// row back. The heal, an explicit rotation and the rotation job all write through here, so none of them,
     /// on any number of nodes, can leave two active keys of a kind.
     /// </para>
     /// </summary>
-    private async Task<MintResult> MintSuccessorAsync(
-        IServiceProvider services, IRedbService redb, IDataProtector protector, string keyKind, DateTimeOffset notBefore)
+    internal async Task<MintResult> MintSuccessorAsync(
+        IServiceProvider services, IRedbService redb, IDataProtector protector, string keyKind, DateTimeOffset notBefore,
+        RedbObject<SigningKeyProps>? newest)
     {
-        var newest = await NewestAsync(redb, keyKind).ConfigureAwait(false);
         var succession = $"signing-key:{keyKind}:after:{newest?.Props.Kid ?? "none"}";
         var lifetime = services.GetService<IOptions<RedbIdentityOptions>>()?.Value.SigningKeyRotation.KeyLifetime
             ?? DefaultKeyLifetime;
@@ -377,14 +388,56 @@ public sealed class PropsSigningKeyStore : ISigningKeyStore
             .Where(k => k.KeyKind == keyKind && k.IsActive && k.Kid != kid)
             .ToListAsync()
             .ConfigureAwait(false);
-        foreach (var row in others)
-        {
-            row.Props.IsActive = false;
-            await redb.SaveAsync(row).ConfigureAwait(false);
-        }
+        var demoted = await DemoteAsync(redb, others.Select(r => r.Id)).ConfigureAwait(false);
 
         InvalidateOpenIddictOptionsCache(services);
-        return new MintResult(true, obj, newest?.Props.Kid, others.Count);
+        return new MintResult(true, obj, newest?.Props.Kid, demoted);
+    }
+
+    /// <summary>
+    /// Demotes the key rows <paramref name="ids"/> that are still active, each under its row lock. The rows the
+    /// caller read are not written back: a retirement that landed after that read keeps its end. Returns how many
+    /// rows it demoted.
+    /// </summary>
+    internal static async Task<int> DemoteAsync(IRedbService redb, IEnumerable<long> ids)
+    {
+        var demoted = 0;
+        foreach (var id in ids)
+        {
+            var changed = await UpdateLockedAsync(redb, id, p =>
+            {
+                if (!p.IsActive) return false;
+                p.IsActive = false;
+                return true;
+            }).ConfigureAwait(false);
+            if (changed) demoted++;
+        }
+        return demoted;
+    }
+
+    /// <summary>
+    /// Changes one key row in a transaction of its own: the row is locked, read again, changed by
+    /// <paramref name="change"/> and saved. The save writes the object as it is in memory, so an object read before
+    /// another writer's change would put that writer's values back (a retired key's end, for one); read after the
+    /// lock, it carries them. <paramref name="change"/> returns false
+    /// when there is nothing to change; nothing is written then. Returns whether the row was changed.
+    /// </summary>
+    private static async Task<bool> UpdateLockedAsync(IRedbService redb, long id, Func<SigningKeyProps, bool> change)
+    {
+        await using var tx = await redb.Context.BeginTransactionAsync().ConfigureAwait(false);
+        await redb.LockForUpdateAsync(id).ConfigureAwait(false);
+        var row = await redb.Query<SigningKeyProps>()
+            .WhereRedb(o => o.Id == id)
+            .FirstOrDefaultAsync()
+            .ConfigureAwait(false);
+        if (row is null || !change(row.Props))
+        {
+            await tx.RollbackAsync().ConfigureAwait(false);
+            return false;
+        }
+        await redb.SaveAsync(row).ConfigureAwait(false);
+        await tx.CommitAsync().ConfigureAwait(false);
+        return true;
     }
 
     private static Task<RedbObject<SigningKeyProps>?> NewestAsync(IRedbService redb, string keyKind)

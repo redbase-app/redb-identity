@@ -1,3 +1,4 @@
+using redb.Identity.Contracts.Routes;
 using System.Xml.Linq;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.DataProtection;
@@ -115,9 +116,8 @@ public sealed class NonCanonicalBase64Tests
         var canonical = await MapHeaders(Basic(Credentials));
         var respelled = await MapHeaders(Respell(Basic(Credentials)));
 
-        canonical.In.GetHeader<string>("client_id").Should().Be("basic-client");
-        respelled.In.Headers.Should().NotContainKey("client_id");
-        respelled.In.Headers.Should().NotContainKey("client_secret");
+        canonical.Properties[IdentityRequestProperties.ClientId].Should().Be("basic-client");
+        respelled.Properties.Should().NotContainKey(IdentityRequestProperties.ClientId);
     }
 
     [Fact]
@@ -125,8 +125,7 @@ public sealed class NonCanonicalBase64Tests
     {
         var exchange = await MapHeaders("!!!not-base64!!!");
 
-        exchange.In.Headers.Should().NotContainKey("client_id");
-        exchange.In.Headers.Should().NotContainKey("client_secret");
+        exchange.Properties.Should().NotContainKey(IdentityRequestProperties.ClientId);
     }
 
     private static async Task<Exchange> MapHeaders(string basic)

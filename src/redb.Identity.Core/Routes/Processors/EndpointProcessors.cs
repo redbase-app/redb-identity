@@ -82,7 +82,7 @@ internal sealed class IntrospectionEndpointProcessor : IProcessor
         exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokenIntrospected;
         exchange.Properties["identity-event-data"] = new
         {
-            ClientId = exchange.In.GetHeader<string>("client_id"),
+            ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
             Active = active
         };
     }
@@ -118,7 +118,7 @@ internal sealed class RevocationEndpointProcessor : IProcessor
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.TokenRevoked;
             exchange.Properties["identity-event-data"] = new
             {
-                ClientId = exchange.In.GetHeader<string>("client_id"),
+                ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
                 // The owner of the revoked token (CaptureRevokedTokenUserHandler); null for a client
                 // token or a token Identity does not know.
                 UserId = exchange.Properties.TryGetValue(CaptureRevokedTokenUserHandler.ExchangeProperty, out var userId)
@@ -158,7 +158,7 @@ internal sealed class PushedAuthorizationEndpointProcessor : IProcessor
             exchange.Properties["identity-event-type"] = redb.Identity.Contracts.Routes.IdentityAuditEventIds.ParRequestAccepted;
             exchange.Properties["identity-event-data"] = new
             {
-                ClientId = exchange.In.GetHeader<string>("client_id"),
+                ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
             };
         }
         else if (body.TryGetValue("error", out var err))
@@ -166,7 +166,7 @@ internal sealed class PushedAuthorizationEndpointProcessor : IProcessor
             exchange.Properties["identity-event-type"] = redb.Identity.Contracts.Routes.IdentityAuditEventIds.ParRequestRejected;
             exchange.Properties["identity-event-data"] = new
             {
-                ClientId = exchange.In.GetHeader<string>("client_id"),
+                ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
                 Error = err?.ToString()
             };
         }
@@ -194,7 +194,7 @@ internal sealed class DeviceEndpointProcessor : IProcessor
             exchange.Properties["identity-event-type"] = IdentityAuditEventIds.DeviceCodeIssued;
             exchange.Properties["identity-event-data"] = new
             {
-                ClientId = exchange.In.GetHeader<string>("client_id"),
+                ClientId = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.ClientId),
             };
         }
     }

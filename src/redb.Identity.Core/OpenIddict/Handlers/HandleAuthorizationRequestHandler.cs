@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using OpenIddict.Abstractions;
 using OpenIddict.Server;
 using redb.Core;
+using redb.Identity.Contracts.Routes;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.Services;
 using redb.Route.Abstractions;
@@ -125,26 +126,19 @@ internal sealed class HandleAuthorizationRequestHandler : IOpenIddictServerHandl
             {
                 var exchange = context.Transaction.GetRouteExchange();
 
-                // The session active on THIS request (0 = none). ReadSessionCookie decodes it from
-                // the session ticket into the "session_id" header.
-                long currentSessionId = 0;
-                if (exchange is not null && exchange.In.Headers.TryGetValue("session_id", out var sidObj))
-                {
-                    currentSessionId = sidObj is long sl ? sl
-                        : (sidObj is string ss && long.TryParse(ss, out var psl) ? psl : 0);
-                }
+                // The session active on THIS request (0 = none).
+                var currentSessionId = SessionIdOf(exchange);
 
                 // Did the End-User sign in again since we forced re-auth? The signed re-auth marker
-                // (ReadSessionCookie → "reauth_marked_sid") carries the session that was active when
+                // (ReadSessionCookie → IdentityRequestProperties.ReauthMarkedSid) carries the session that was active when
                 // we asked; a fresh /login always mints a NEW session, so a CHANGED active session id
                 // proves the re-authentication. Keying on the session id — not the second-precision
                 // auth_time — removes the same-second window where an unchanged session could be
                 // mistaken for a re-auth.
                 var reauthSatisfied = false;
-                if (exchange is not null && exchange.In.Headers.TryGetValue("reauth_marked_sid", out var markedObj))
+                if (exchange is not null
+                    && IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.ReauthMarkedSid) is { } markedSid)
                 {
-                    long markedSid = markedObj is long ml ? ml
-                        : (markedObj is string ms && long.TryParse(ms, out var pml) ? pml : 0);
                     // currentSessionId != 0 covers the logged-out prompt=login case (marked 0, now a
                     // real session); != markedSid covers the logged-in case (session replaced by /login).
                     reauthSatisfied = currentSessionId != 0 && currentSessionId != markedSid;
@@ -303,15 +297,10 @@ internal sealed class HandleAuthorizationRequestHandler : IOpenIddictServerHandl
         _logger.LogDebug("Authorization granted for user {UserId} via session", userId);
     }
 
-    /// <summary>The session active on this request: ReadSessionCookie decodes it from the session ticket into the "session_id" header. 0 when none.</summary>
+    /// <summary>
+    /// The session active on this request: ReadSessionCookie decodes it from the session ticket into the exchange
+    /// property <see cref="IdentityRequestProperties.SessionId"/>. 0 when none.
+    /// </summary>
     private static long SessionIdOf(IExchange? exchange)
-    {
-        if (exchange is null || !exchange.In.Headers.TryGetValue("session_id", out var raw)) return 0;
-        return raw switch
-        {
-            long value => value,
-            string text when long.TryParse(text, out var parsed) => parsed,
-            _ => 0,
-        };
-    }
+        => exchange is null ? 0 : IdentityRequestProperties.GetLong(exchange.Properties, IdentityRequestProperties.SessionId) ?? 0;
 }

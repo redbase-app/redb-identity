@@ -115,14 +115,8 @@ public class SsoHardeningTests
 
         // Use RequestWithHeaders to get the full exchange with properties
         var session = await CreateSession();
-        var headers = new Dictionary<string, object?>
-        {
-            ["session_user_id"] = _fx.TestUserId,
-            ["session_username"] = ProductionBootstrapFixture.TestUsername,
-            ["session_id"] = session
-        };
-
-        var exchange = await _fx.RequestWithHeaders(IdentityEndpoints.Authorize, body, headers);
+        var exchange = await _fx.RequestWithHeaders(IdentityEndpoints.Authorize, body, new Dictionary<string, object?>(),
+            properties: ProductionBootstrapFixture.SessionProperties(_fx.TestUserId, ProductionBootstrapFixture.TestUsername, session));
 
         // The authorize exchange should have succeeded (code in body)
         var responseBody = exchange.HasOut

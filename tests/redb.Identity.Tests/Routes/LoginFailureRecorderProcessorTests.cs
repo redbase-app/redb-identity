@@ -47,7 +47,7 @@ public sealed class LoginFailureRecorderProcessorTests
         var rl = new RateLimitOptions { Enabled = true, PerIpUsernameFailures = 3, PerIpUsernameWindow = TimeSpan.FromMinutes(15) };
         using var store = new InMemoryRateLimitStore();
         var sp = BuildSp(rl, store);
-        var p = new LoginFailureRecorderProcessor(sp);
+        var p = new LoginFailureRecorderProcessor(sp, AnsweredLogin.Instance);
 
         // Pre-fill 2 failures for "alice" from 1.1.1.1
         await p.Process(MakeExchange("1.1.1.1", "alice", success: false));
@@ -72,7 +72,7 @@ public sealed class LoginFailureRecorderProcessorTests
         var rl = new RateLimitOptions { Enabled = true, PerIpUsernameFailures = 2, PerIpUsernameWindow = TimeSpan.FromMinutes(15), DefaultRetryAfterSeconds = 30 };
         using var store = new InMemoryRateLimitStore();
         var sp = BuildSp(rl, store);
-        var p = new LoginFailureRecorderProcessor(sp);
+        var p = new LoginFailureRecorderProcessor(sp, AnsweredLogin.Instance);
 
         await p.Process(MakeExchange("1.1.1.1", "alice", success: false));
         await p.Process(MakeExchange("1.1.1.1", "alice", success: false));
@@ -92,7 +92,7 @@ public sealed class LoginFailureRecorderProcessorTests
         var rl = new RateLimitOptions { Enabled = true, PerIpUsernameFailures = 2, PerIpUsernameWindow = TimeSpan.FromMinutes(15) };
         using var store = new InMemoryRateLimitStore();
         var sp = BuildSp(rl, store);
-        var p = new LoginFailureRecorderProcessor(sp);
+        var p = new LoginFailureRecorderProcessor(sp, AnsweredLogin.Instance);
 
         await p.Process(MakeExchange("1.1.1.1", "alice", success: false));
         await p.Process(MakeExchange("1.1.1.1", "alice", success: false));

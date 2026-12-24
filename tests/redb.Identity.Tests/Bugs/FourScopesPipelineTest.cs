@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Server;
+using redb.Identity.Contracts.Routes;
 using redb.Identity.Core.Models;
 using redb.Identity.Core.OpenIddict;
 using redb.Identity.Tests.Infrastructure;
@@ -51,8 +52,8 @@ public class FourScopesPipelineTest
             In = new TestMessage { Body = body },
             Pattern = ExchangePattern.InOut
         };
-        exchange.In.Headers["session_user_id"] = _fx.TestUserId;
-        exchange.In.Headers["session_username"] = ProductionBootstrapFixture.TestUsername;
+        exchange.Properties[IdentityRequestProperties.SessionUserId] = _fx.TestUserId;
+        exchange.Properties[IdentityRequestProperties.SessionUsername] = ProductionBootstrapFixture.TestUsername;
         exchange.Out = new TestMessage();
 
         try

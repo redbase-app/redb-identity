@@ -63,8 +63,8 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
         var expectedToken = ConfiguredInitialAccessToken;
         if (expectedToken is not null)
         {
-            // access_token header is set by ExtractBearerToken (already stripped "Bearer " prefix)
-            var tokenValue = exchange.In.GetHeader<string>("access_token");
+            // The bearer token, set by ExtractBearerToken without the "Bearer " prefix
+            var tokenValue = IdentityRequestProperties.GetString(exchange.Properties, IdentityRequestProperties.AccessToken);
             if (tokenValue is null)
             {
                 // Fallback: check raw Authorization header (direct-vm tests, non-HTTP transports)
@@ -166,6 +166,36 @@ internal sealed class DynamicRegistrationProcessor : IProcessor
                     request.ClientName ?? "<unnamed>", string.Join(",", administrative));
                 SetError(exchange, "invalid_client_metadata",
                     $"Scope(s) require an authenticated registration: {string.Join(", ", administrative)}");
+                return;
+            }
+        }
+
+        // The landing addresses of the account e-mails are part of a link the server sends to its users, so
+        // only a registration the deployment vouched for may name them. An open registration is refused,
+        // like the administrative scopes above; the administrator can still set them on the client.
+        (string Field, string[]? Uris)[] landingUris =
+        [
+            ("password_reset_uris", request.PasswordResetUris),
+            ("email_verify_uris", request.EmailVerifyUris),
+            ("change_email_uris", request.ChangeEmailUris),
+        ];
+        foreach (var (field, uris) in landingUris)
+        {
+            if (uris is not { Length: > 0 }) continue;
+            if (expectedToken is null)
+            {
+                _logger?.LogWarning(
+                    "DynamicRegistration: refused anonymous registration of '{ClientName}' with {Field}; "
+                    + "set Identity:DynamicRegistrationInitialAccessToken, or set the addresses through the management API",
+                    request.ClientName ?? "<unnamed>", field);
+                SetError(exchange, "invalid_client_metadata", $"{field} require an authenticated registration");
+                return;
+            }
+
+            var uriErr = IdentityProcessorHelpers.ValidateLandingUris(uris, field);
+            if (uriErr is not null)
+            {
+                SetError(exchange, "invalid_client_metadata", uriErr);
                 return;
             }
         }

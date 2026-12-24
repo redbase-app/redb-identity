@@ -197,11 +197,11 @@ public class IdentityCoreRouteBuilder : RouteBuilder
                 windowSelector: _ => TimeSpan.FromMinutes(1),
                 logger: rlLogger)
             : null;
-        var loginFailureRecorder = rlEnabled
-            ? new LoginFailureRecorderProcessor(
-                _sp,
-                securityLogger)
-            : null;
+        // The credential check of the login route, wrapped by the per-(IP+username) failure counter when rate
+        // limiting is on: the counter reads the request before the check and the check's answer after it.
+        IProcessor loginCheck = new LoginProcessor(_sp);
+        if (rlEnabled)
+            loginCheck = new LoginFailureRecorderProcessor(_sp, loginCheck, securityLogger);
 
         // 1. Token — issuance is atomic: the token entry and the authorization entry either both
         // land or neither does.
@@ -409,11 +409,11 @@ public class IdentityCoreRouteBuilder : RouteBuilder
         // F3: identity.login span+meter — covers credential check + failure-recorder. The
         // LoginFailureRecorder is intentionally inside the same span so brute-force lockout
         // increments are visible in distributed traces.
-        loginRoute = loginRoute
+        loginRoute
             .Traced("identity.login")
-                .Metered("identity.login", new LoginProcessor(_sp));
-        if (loginFailureRecorder is not null) loginRoute = loginRoute.Process(loginFailureRecorder);
-        loginRoute.EndTraced().WireTap(IdentityEndpoints.Events, EventTapPool);
+                .Metered("identity.login", loginCheck)
+            .EndTraced()
+            .WireTap(IdentityEndpoints.Events, EventTapPool);
 
         // 11. MFA TOTP verification (code → session with mfaVerified)
         // B3: dedup by (jti, code) — defends against retransmits / captured-request replay,

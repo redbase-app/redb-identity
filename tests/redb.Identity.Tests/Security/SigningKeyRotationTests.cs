@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using AwesomeAssertions;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -94,6 +95,28 @@ public sealed class SigningKeyRotationTests : IClassFixture<PropsSigningKeyStore
     }
 
     [Fact]
+    public async Task A_key_retired_after_a_rotation_read_it_stays_retired_when_the_rotation_demotes_it()
+    {
+        await ResetAsync();
+        // A rotation has read the active keys it is about to demote.
+        var readByRotation = await ActiveRowAsync("signing");
+
+        // The key is retired before the rotation writes.
+        (await _fx.Store.RetireAsync(readByRotation.Props.Kid)).Should().BeTrue();
+        var retired = await RowAsync(readByRotation.Id);
+        retired.Props.NotAfter.Should().BeOnOrBefore(DateTimeOffset.UtcNow);
+
+        var demoted = await _fx.ServiceProvider.UseRedbAsync(redb => PropsSigningKeyStore.DemoteAsync(redb, [readByRotation.Id]));
+
+        demoted.Should().Be(0, "the retirement already took the key out of use");
+        var after = await RowAsync(readByRotation.Id);
+        after.Props.NotAfter.Should().Be(retired.Props.NotAfter, "the rotation does not write back the end it read before the retirement");
+        after.Props.IsActive.Should().BeFalse();
+        (await _fx.Store.GetAllAsync()).Select(k => k.Kid).Should().NotContain(readByRotation.Props.Kid,
+            "a retired key is out of the JWKS and validates nothing");
+    }
+
+    [Fact]
     public async Task A_key_that_is_not_due_is_left_alone()
     {
         await ResetAsync();
@@ -130,6 +153,35 @@ public sealed class SigningKeyRotationTests : IClassFixture<PropsSigningKeyStore
         (await RowCountAsync()).Should().Be(before + 2, "one successor per kind, not one per node or per tick, and the heal minted nothing");
         (await ActiveCountAsync("signing")).Should().Be(1);
         (await ActiveCountAsync("encryption")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_node_that_found_the_key_due_before_another_node_rotated_it_mints_nothing()
+    {
+        await ResetAsync();
+        var current = await ActiveRowAsync("signing");
+        await AgeAsync(current.Id, TimeSpan.FromDays(3));
+        // Node A has read the store: the current key is the newest of its kind, and it is due.
+        var readByA = await RowAsync(current.Id);
+
+        // Node B rotates before node A writes.
+        await TickAsync();
+        var successor = await ActiveRowAsync("signing");
+        successor.Props.Kid.Should().NotBe(current.Props.Kid);
+        var before = await RowCountAsync();
+
+        // Node A writes on what it read. Naming the successor after a row read now (node B's) would let it in.
+        var nodeA = new PropsSigningKeyStore(_fx.ServiceProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<PropsSigningKeyStore>.Instance);
+        await using var scope = _fx.ServiceProvider.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var protector = services.GetRequiredService<IDataProtectionProvider>().CreateProtector(PropsSigningKeyStore.ProtectorPurpose);
+        var minted = await nodeA.MintSuccessorAsync(services, services.GetRequiredService<IRedbService>(), protector, "signing",
+            DateTimeOffset.UtcNow.AddDays(1), readByA);
+
+        minted.Won.Should().BeFalse("node B already wrote the successor of the key node A found due");
+        minted.Row.Props.Kid.Should().Be(successor.Props.Kid, "the loser continues with the winner's key");
+        (await RowCountAsync()).Should().Be(before, "the loser mints nothing");
+        (await ActiveCountAsync("signing")).Should().Be(1);
     }
 
     [Fact]

@@ -3,6 +3,55 @@
 Releases of the 4.7 line, moved here unchanged from CHANGELOG.md, which keeps the latest released line only.
 Newer releases: [CHANGELOG.md](../CHANGELOG.md).
 
+## [4.7.10] — 2026-12-24
+
+### Security
+
+- **Several nodes that find no usable signing key at the same time mint one key.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A one-time token is consumed exactly once when it arrives in several requests at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A retired signing key stays retired when a key rotation runs at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **A WebAuthn challenge is consumed exactly once when several completions present it at the same time.** Upgrade; nothing else to do. Packages: `redb.Identity.Core`.
+- **The sign-in failure limit per address and user counts failed sign-ins only.** Update to this version. Packages: `redb.Identity.Core`.
+- **Open dynamic client registration checks more of the client metadata.** Update to this version. Packages: `redb.Identity.Core`.
+- **The responses of the HTTP endpoints carry only their own headers.** Update to this version. Packages: `redb.Identity.Core`, `redb.Identity.Http`.
+- **Dependencies patched for the December 2026 .NET advisories.** Microsoft.Bcl.Cryptography and System.Text.Json, which come in transitively in their 10.0 packages on every target framework, are pinned to 10.0.16 (GHSA-jhxf-6qff-p2jg), and on .NET 10 the SignalR client packages move to 10.0.16. Nothing to change in your code.
+
+### Changed
+
+- **Identity 4.7.10 and its images run on redb 4.7.10, Route 4.7.10 and Tsak 4.7.10, with their fixes.** A database needs
+  no conversion step. Packages: `redb.Identity.Core`.
+- **The Postgres examples set a connection pool limit and say which contexts use the store.** Only `identity.core` and `identity.http` need a `Redb` entry; each entry holds its own pool. Add `Maximum Pool Size` to your connection strings and keep the sum of all pools on one database below its `max_connections`. Each limit must exceed the number of simultaneous writing requests by at least one connection; the 10 in the examples suits a light load (DEPLOYMENT.md).
+
+### Fixed
+
+- **The Linux archive starts with its own scripts.** `./scripts/start-full.sh` and `start-backend.sh` of `redb-identity-<version>-linux-x64.tar.gz` ended with "Permission denied", and through `bash` with "invalid option name": the files had no execute permission and the scripts had Windows line endings. Both are right in the archive now.
+- **The recovery code download answers with `Pragma: no-cache`** next to its `Cache-Control: no-store`, so an
+  HTTP/1.0 cache on the way does not keep the file either. Packages: `redb.Identity.Management`.
+
+## [4.7.9] — 2026-12-09
+
+### Security
+
+- **An external sign-in could be matched to an existing local account by login; it is now matched only to its own account.** An account counts as its own when it is linked to that external identity, or when the external id is stored on it for that provider. Accounts created by LDAP sync keep signing in through LDAP password login: the new `LdapProviderOptions.AcceptSyncProviderNames` option (default `["ldap-sync"]`) names the sync whose accounts the login provider accepts. A refused sign-in returns the usual invalid-credentials error, writes a security log line and, on the interactive login and the federation callback, an `ExternalAccountMatchRefused` audit event. Packages: `redb.Identity.Core`, `redb.Identity.Ldap`.
+- **A federation sign-in now uses the provider's e-mail only when the provider says it is verified.** Before, an unverified e-mail became the login and the confirmed e-mail of a new account, and could offer linking with a local account that had the same e-mail. The OpenID Connect `email_verified` claim is now read, and GitHub addresses are taken only from those GitHub lists as verified. Packages: `redb.Identity.Core`. Upgrade: [UPGRADING.md](../UPGRADING.md#federation-uses-only-a-verified-e-mail).
+
+### Added
+
+- **An administrator can remove a user's link to an external identity provider.** `DELETE /api/v1/identity/users/{id}/federated-identities/{providerId}` (user-write scope; on gRPC `identity.management.v1.Users/RemoveFederatedIdentity` with `id` and `providerId`) removes every link of that provider from the account and the external id stored for it, as the user's own unlink does, and writes a `FederatedIdentityUnlinked` audit event marked as not self-service. Unlike the user's own unlink it does not refuse when the link is the last sign-in method, and it does not end the user's sessions. Packages: `redb.Identity.Core`, `redb.Identity.Management`, `redb.Identity.Grpc`, `redb.Identity.Contracts`.
+
+### Changed
+
+- **New accounts from a provider that does not confirm the e-mail get a subject-based login and no e-mail.** This affects providers without the `email_verified` claim, such as Microsoft Entra ID and AD FS; existing accounts are unchanged. A provider that controls its users' addresses can be trusted with the new `TrustEmailWithoutClaim` option. A host with its own federation provider must mark the result with `WithEmailVerified(true)` (and `WithPhoneNumberVerified(true)` for the phone) when its identity provider proves them; see UPGRADING.md. Packages: `redb.Identity.Core`, `redb.Identity.Contracts`. Upgrade: [UPGRADING.md](../UPGRADING.md#federation-uses-only-a-verified-e-mail).
+- **Identity 4.7.9 and its images run on redb 4.7.9, with its fixes for a create after a restore and for SQLite Pro
+  pages.** A database needs no conversion step. Packages: `redb.Identity.Core`.
+
+### Fixed
+
+- **The `federation_providers` entries of the discovery document named a sign-in address no route serves (`/federation/{id}/login`); they now name `/connect/external-login?provider={id}`.** A login page or client that built its provider buttons from discovery got 404; one that used `/connect/external-login` directly sees no change. Packages: `redb.Identity.Core`.
+- **The discovery document named `/connect/revoke` as `revocation_endpoint`, a path the HTTP facade does not serve; it now names `/connect/revocation`.** A client that reads the address from discovery revoked nothing and got 404. Clients that call `/connect/revocation` directly, `IdentityClient` among them, see no change. Packages: `redb.Identity.Core`.
+- **With the redb-backed signing-key store (`UsePropsSigningKeyStore`, on in the images), a key that reached the end of its 90-day window without a rotation took the server down: after a restart no token could be issued and health reported Unhealthy.** The server now mints a successor when no active key is inside its window, at start and on a running node alike, once across the cluster. Rotate before the 90 days pass (`POST /api/v1/identity/signing-keys/rotate`) so tokens issued under the old key keep validating through the change. Packages: `redb.Identity.Core`.
+- **The seeded description of the `identity:federation:read` scope no longer names SAML, which Identity does not support; it now reads "Read external identity provider configurations (OIDC, GitHub)."** Only a newly created database gets the new text: the seed skips scopes that already exist, so an existing database keeps its description until an administrator edits the scope. Packages: `redb.Identity.Core`.
+
 ## [4.7.8] — 2026-11-30
 
 ### Changed
